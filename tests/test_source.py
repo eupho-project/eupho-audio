@@ -1,77 +1,56 @@
-"""只使用本地合成原件，核对单次连接、凭据、长度和摘要。"""
+"""本地合成原件：短读、长度、摘要、停滞与 EOF。"""
 
 import asyncio
 import hashlib
 import io
-import secrets
-from typing import Any
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from modules.ambient.source import receive_source
+from modules.ambient import source
+from modules.ambient.pcm import MAX_INPUT
 
 
 class InputStreamTests(IsolatedAsyncioTestCase):
-    async def test_exact_size_and_digest_over_one_connection(self) -> None:
+    async def test_exact_size_and_digest_across_chunks(self) -> None:
         data = bytes(range(256)) * 5001
-        for payload in (data, data[:-1], data + b"x"):
-            with self.subTest(size=len(payload)):
-                await self.receive(data, payload)
-
-    async def receive(self, data: bytes, payload: bytes) -> None:
-        channel: dict[str, Any] = {
-            "endpoint": "eupho-task-" + secrets.token_hex(16),
-            "size": len(data),
-            "key": secrets.token_hex(32),
-        }
-        calls = 0
-
-        async def serve(
-            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-        ) -> None:
-            nonlocal calls
-            calls += 1
-            try:
-                assert await reader.readexactly(32) == bytes.fromhex(channel["key"])
-                writer.write(payload)
-                await writer.drain()
-            finally:
-                writer.close()
-                await writer.wait_closed()
-
+        reader = asyncio.StreamReader()
+        reader.feed_data(data)
+        reader.feed_eof()
         out = io.BytesIO()
-        async with (
-            await asyncio.start_unix_server(serve, "\0" + channel["endpoint"]),
-            asyncio.timeout(10) as timeout,
-        ):
-            if len(payload) == len(data):
-                self.assertEqual(
-                    await receive_source(channel, len(data), out, timeout),
-                    hashlib.sha256(data).hexdigest(),
-                )
-                self.assertEqual(out.getvalue(), data)
-            else:
-                with self.assertRaises((EOFError, ValueError)):
-                    await receive_source(channel, len(data), out, timeout)
-        self.assertEqual(calls, 1)
+        with patch.object(reader, "read", wraps=reader.read) as read:
+            digest = await source.receive_source(reader, len(data), out)
+        self.assertEqual(out.getvalue(), data)
+        self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+        self.assertGreater(read.await_count, 2)
+        self.assertTrue(all(0 < c.args[0] <= 65536 for c in read.await_args_list))
+        read.assert_awaited_with(1)
 
-    async def test_invalid_channel_never_connects(self) -> None:
-        channel: dict[str, Any] = {
-            "endpoint": "eupho-task-" + secrets.token_hex(16),
-            "size": 1,
-            "key": secrets.token_hex(32),
-        }
-        with patch("asyncio.open_unix_connection") as connect:
-            async with asyncio.timeout(2) as timeout:
-                for change in (
-                    {"size": 2},
-                    {"size": True},
-                    {"key": "bad"},
-                    {"key": None},
-                    {"endpoint": 1},
-                    {"offset": 0},
-                    {"endpoint": "invalid"},
-                ):
-                    with self.assertRaises(ValueError):
-                        await receive_source(channel | change, 1, io.BytesIO(), timeout)
-            connect.assert_not_called()
+    async def test_invalid_size_truncation_and_excess(self) -> None:
+        for size in (0, -1, True, MAX_INPUT + 1):
+            with self.assertRaises(ValueError):
+                await source.receive_source(asyncio.StreamReader(), size, io.BytesIO())
+        for data, error in ((b"a", EOFError), (b"abc", ValueError)):
+            reader = asyncio.StreamReader()
+            reader.feed_data(data)
+            reader.feed_eof()
+            with self.assertRaises(error):
+                await source.receive_source(reader, 2, io.BytesIO())
+
+    async def test_partial_write(self) -> None:
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"ab")
+        reader.feed_eof()
+        out = Mock()
+        out.write.return_value = 1
+        with self.assertRaises(OSError):
+            await source.receive_source(reader, 2, out)
+
+    async def test_stall_before_or_after_last_byte(self) -> None:
+        for data in (b"", b"a", b"ab"):
+            reader = asyncio.StreamReader()
+            reader.feed_data(data)
+            with (
+                patch.object(source, "READ_TIMEOUT", 0.01),
+                self.assertRaises(TimeoutError),
+            ):
+                await source.receive_source(reader, 2, io.BytesIO())

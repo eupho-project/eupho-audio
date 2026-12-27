@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from modules.ambient import main, worker
 from modules.ambient.decoder import InvalidAudio
@@ -41,12 +41,17 @@ class Peer:
         self.changed = asyncio.Event()
         self.calls: list[tuple[str, main.Frame]] = []
         self.bad_ack = ""
+        self.open_reply: main.Frame = {"size": 10}
+        self.pipe = MagicMock(pipe_id="opaque-pipe-id")
+        self.pipe.read = AsyncMock(side_effect=[b"0123", b"456789", b""])
+        self.create_pipe = AsyncMock(return_value=self.pipe)
+        self.cancel_pipe = AsyncMock()
 
     def select(self, service: str, provider: str, version: str) -> str | None:
         if (service, provider, version) == (
             "eupho.task_context",
             "eupho.core.main",
-            "3.0",
+            "4.0",
         ):
             return self.binding
         return None
@@ -58,7 +63,7 @@ class Peer:
         if method == self.bad_ack:
             return {"received": 1}
         if method == "open":
-            return {"size": 10}
+            return self.open_reply
         return {"received": True}
 
 
@@ -69,9 +74,6 @@ class ModuleTests(IsolatedAsyncioTestCase):
         self.module = main.Processor(self.peer)
         self.addAsyncCleanup(self.module.close)
         self.digest = hashlib.sha256(b"0123456789").hexdigest()
-        self.receive = self.enterContext(
-            patch.object(main, "receive_source", AsyncMock(return_value=self.digest))
-        )
         self.decode = self.enterContext(
             patch.object(main, "decode", AsyncMock(return_value=2 * RATE))
         )
@@ -117,7 +119,13 @@ class ModuleTests(IsolatedAsyncioTestCase):
             await self.execute(START | {"settings": custom}),
             ["open", "emit", "emit", "complete"],
         )
-        self.receive.assert_awaited_once()
+        self.peer.create_pipe.assert_awaited_once_with("binding-1", "receive")
+        self.assertEqual(
+            self.peer.calls[0][1], {"handle": "test-task", "pipe_id": "opaque-pipe-id"}
+        )
+        self.peer.pipe.read.assert_awaited_with(1)
+        self.peer.pipe.__exit__.assert_called_once()
+        self.peer.cancel_pipe.assert_not_awaited()
         assert self.model.await_args is not None
         self.assertEqual(self.model.await_args.args[3], custom)
         self.assertEqual(
@@ -140,6 +148,7 @@ class ModuleTests(IsolatedAsyncioTestCase):
         async def call(binding: str, method: str, args: main.Frame) -> main.Frame:
             result = await original(binding, method, args)
             if method == "complete":
+                self.peer.pipe.read.side_effect = [b"0123456789", b""]
                 terminal.set()  # 应答已发出，旧的绑定监听任务尚未退出。
             return result
 
@@ -167,15 +176,104 @@ class ModuleTests(IsolatedAsyncioTestCase):
             self.assertEqual(
                 await self.execute(START | {"input": INPUT | change}), ["reject"]
             )
-        self.receive.assert_not_awaited()
+        self.peer.create_pipe.assert_not_awaited()
+
+    async def test_invalid_open_receipt_withdraws_without_read_or_retry(self) -> None:
+        self.peer.cancel_pipe.side_effect = RuntimeError("possibly accepted")
+        for reply in (
+            {},
+            {"size": 10, "extra": 0},
+            {"size": 11},
+            {"size": 10.0},
+            {"size": True},
+        ):
+            with self.subTest(reply=reply):
+                self.peer.calls.clear()
+                self.peer.create_pipe.reset_mock()
+                self.peer.cancel_pipe.reset_mock()
+                self.peer.pipe.reset_mock()
+                self.peer.open_reply = reply
+                self.assertEqual(await self.execute(), ["open", "fail"])
+                self.peer.create_pipe.assert_awaited_once()
+                self.peer.pipe.read.assert_not_awaited()
+                self.peer.pipe.__exit__.assert_called_once()
+                self.peer.cancel_pipe.assert_awaited_once_with("opaque-pipe-id")
+                self.decode.assert_not_awaited()
+
+    async def test_create_failure_does_not_fall_back(self) -> None:
+        self.peer.create_pipe.side_effect = TimeoutError("private")
+        self.assertEqual(await self.execute(), ["fail"])
+        self.peer.create_pipe.assert_awaited_once()
+        self.peer.cancel_pipe.assert_not_awaited()
+        self.decode.assert_not_awaited()
+
+    async def test_unknown_open_withdraws_once(self) -> None:
+        original = self.peer.call
+
+        async def call(binding: str, method: str, args: main.Frame) -> main.Frame:
+            result = await original(binding, method, args)
+            if method == "open":
+                raise TimeoutError("private")
+            return result
+
+        with patch.object(self.peer, "call", call):
+            self.assertEqual(await self.execute(), ["open", "fail"])
+        self.peer.create_pipe.assert_awaited_once()
+        self.peer.pipe.read.assert_not_awaited()
+        self.peer.pipe.__exit__.assert_called_once()
+        self.peer.cancel_pipe.assert_awaited_once_with("opaque-pipe-id")
+
+    async def test_truncated_source_closes_without_reopen(self) -> None:
+        self.peer.pipe.read.side_effect = [b"short", b""]
+        self.assertEqual(await self.execute(), ["open", "fail"])
+        self.peer.create_pipe.assert_awaited_once()
+        self.peer.cancel_pipe.assert_not_awaited()
+        self.peer.pipe.__exit__.assert_called_once()
+        self.decode.assert_not_awaited()
+
+    async def test_lost_binding_before_open_ack_withdraws(self) -> None:
+        entered = asyncio.Event()
+
+        async def pending(binding: str, method: str, args: main.Frame) -> None:
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(self.peer, "call", AsyncMock(side_effect=pending)) as call:
+            await self.module.invoke(1, REQUEST)
+            await asyncio.wait_for(entered.wait(), 2)
+            self.peer.pipe.read.assert_not_awaited()
+            self.peer.binding = "binding-2"
+            self.peer.changed.set()
+            assert self.module.job
+            await asyncio.wait_for(self.module.job, 2)
+            call.assert_awaited_once()
+        self.peer.pipe.__exit__.assert_called_once()
+        self.peer.cancel_pipe.assert_awaited_once_with("opaque-pipe-id")
+        self.decode.assert_not_awaited()
+
+    async def test_shutdown_during_read_closes_accepted_pipe(self) -> None:
+        entered = asyncio.Event()
+
+        async def pending(_: int) -> None:
+            entered.set()
+            await asyncio.Event().wait()
+
+        self.peer.pipe.read.side_effect = pending
+        await self.module.invoke(1, REQUEST)
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(self.module.close(), 2)
+        self.peer.pipe.__exit__.assert_called_once()
+        self.peer.cancel_pipe.assert_not_awaited()
+        self.assertEqual([m for m, _ in self.peer.calls], ["open"])
+        self.decode.assert_not_awaited()
 
     async def test_failure_classification_and_redaction(self) -> None:
         for stage, error, outcome in (
-            (self.receive, EOFError("private"), "fail"),
             (self.decode, InvalidAudio("private"), "reject"),
             (self.model, RuntimeError("private"), "fail"),
         ):
             self.peer.calls.clear()
+            self.peer.pipe.read.side_effect = [b"0123456789", b""]
             stage.side_effect = error
             self.assertEqual(await self.execute(), ["open", outcome])
             self.assertNotIn("private", repr(self.peer.calls))
@@ -197,6 +295,7 @@ class ModuleTests(IsolatedAsyncioTestCase):
             entered.clear()
             cancelled.clear()
             self.peer.binding = "binding-1"
+            self.peer.pipe.read.side_effect = [b"0123456789", b""]
             await self.module.invoke(1, REQUEST)
             await asyncio.wait_for(entered.wait(), 2)
             with self.assertRaises(RuntimeError):
@@ -218,10 +317,13 @@ class ModuleTests(IsolatedAsyncioTestCase):
             (doc["package"]["namespace"], doc["package"]["id"], module["id"]),
             ("eupho", "audio", "ambient"),
         )
+        self.assertEqual(doc["package"]["version"], "0.3.0")
+        self.assertEqual(module["version"], doc["package"]["version"])
+        self.assertIs(module["pipe"], True)
         self.assertEqual(module["provides"], {"eupho.processor": ["2.0"]})
         self.assertEqual(
             module["requires"],
-            [{"service": "eupho.task_context", "version": "3.0", "optional": False}],
+            [{"service": "eupho.task_context", "version": "4.0", "optional": False}],
         )
         self.assertEqual(module["command"], ["./launch", "ambient"])
         self.assertTrue(os.access(main.ROOT / "launch", os.X_OK))

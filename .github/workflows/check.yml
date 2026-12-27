@@ -32,8 +32,22 @@ jobs:
           uvx ruff@0.17.7 check .
           uvx ruff@0.17.7 format --check .
           uvx pyright@1.1.414 --pythonpath "$(uv python find 3.14.8)"
-          sh -n launch
+          bash -n launch
           "$(uv python find 3.14.8)" -BS -m unittest -v
+      - name: Check out the pinned Tenon Python SDK
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: eupho-project/tenon-host
+          ref: 96370915c357f82a95ceff36e7044dec2296bc99
+          path: .tenon
+          sparse-checkout: sdk/python
+          persist-credentials: false
+      - name: Verify real SDK Pipe I/O without starting a host
+        run: |
+          python="$(uv python find 3.14.8)"
+          rev="$("$python" -BS -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["sources"]["tenon-module-sdk"]["rev"])')"
+          test "$(git -C .tenon rev-parse HEAD)" = "$rev"
+          PYTHONPATH="$PWD/.tenon/sdk/python" "$python" -BS -m tests.pipe
       - name: Bundled restricted decoder with synthetic WAV and AAC
         run: |
           sudo apt-get update -qq
