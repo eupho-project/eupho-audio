@@ -10,8 +10,7 @@ from tempfile import TemporaryFile
 from typing import IO, Any, cast
 
 if __name__ == "__main__":
-    root = Path(__file__).resolve().parents[2]
-    sys.path[:0] = [str(root), str(root / "packages")]
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from modules.ambient import panns
 from modules.ambient.processor import MAX_BYTES, MAX_RECORDS, process
@@ -31,7 +30,7 @@ async def infer(
     with open_pcm(pcm) as data, TemporaryFile(dir=scratch) as result:
         child = await asyncio.create_subprocess_exec(
             sys.executable,
-            "-ISB",
+            "-IB",
             str(Path(__file__).resolve()),
             str(data.fileno()),
             pass_fds=(data.fileno(),),
@@ -39,7 +38,11 @@ async def infer(
             stdout=result,
             stderr=asyncio.subprocess.DEVNULL,
             cwd=scratch,
-            env={"HOME": str(scratch), "TMPDIR": str(scratch)},
+            env={
+                "HOME": str(scratch),
+                "TMPDIR": str(scratch),
+                "TENON_MODULE_CACHE": os.environ["TENON_MODULE_CACHE"],
+            },
         )
         try:
             await child.communicate(request)

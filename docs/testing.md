@@ -1,92 +1,90 @@
-# 环境音验收
+# 环境音交付与验收
 
-[首页](../README.md) · [CI](../.github/workflows/check.yml)
+[首页](../README.md) · [CI](../.github/workflows/check.yml) · [模板](https://github.com/eupho-project/eupho-package-template/tree/206fdcf67de8098f6f4e7e5ea2e4279726a41fc0)
 
 ## 离线测试
 
-在仓库根目录用非 root Linux 账号运行，不使用录音、模型、数据库或现有实例：
+在 Linux 非 root 账号、可执行的 `/var/tmp` 下，从仓库根运行。单测使用 Python 3.14.8 标准库、GNU 工具和 binutils，不导入 PyTorch，不下载模型。系统 FFmpeg 仅用于生成合成 AAC 输入，不参与模块解码。
 
 ```sh
-python3.14 -BS -m unittest -v
+uv lock --check --offline
 uvx ruff@0.17.7 check .
 uvx ruff@0.17.7 format --check .
 uvx pyright@1.1.414 --pythonpath "$(command -v python3.14)"
+python3.14 -BS -m unittest -v
+python3.14 -BS -m tests.audio --decoder-bin "$PWD/vendor/decoder/$(uname -m)" --encoder "$(command -v ffmpeg)"
 ```
 
-- [原件流](../tests/test_source.py)：本地 Unix 套接字，只连一次，检查密钥、长度、EOF 和摘要。
-- [受限解码](../tests/test_decoder.py)：声明时长正负 100 ms 边界、末尾裁剪、无缝播放标签、只读输入、进程限制、超时与取消回收。
-- [事件检测](../tests/test_ambient.py)：将[向量](../tests/ambient.vectors.json)中的 `runs` 按 `[类别 ID, 起帧, 终帧不含, 分数]` 展开为 10 ms 分数，与 `expected_ms` 的毫秒区间和峰值对照。另验 5/15/30 分钟覆盖、设置快照、末窗失败和 4096 条 / 8 MiB 限额。
+- [交付测试](../tests/test_delivery.py)核对启动器、两种架构的可执行文件、uv 归档和解码器源码摘要。[模型资源测试](../tests/test_panns.py)用小文件验证按摘要复用、更新失败保留旧版本、下载中断、损坏与本地导入。
+- [原件流](../tests/test_source.py)和[解码](../tests/test_decoder.py)测试单次连接、时长容差、尾部裁剪、只读输入、超时与取消回收。[合成录音回归](../tests/audio.py)还验证多音轨拒绝、20 ms 时间断点、199/200 ms 尾窗和 30 分钟全覆盖。`--quick` 跳过长录音。
+- [事件检测](../tests/test_ambient.py)将[向量](../tests/ambient.vectors.json)中的 `runs` 展开为 10 ms 分数并对照 `expected_ms`。另验后窗失败和 4096 条 / 8 MiB 限额。[任务测试](../tests/test_module.py)覆盖调用方、个人设置、连续派单、换绑和未知回执。
 
-## 真实解码，合成分数
+## 从 Git 或本地目录安装
 
-需要 GCC、Make、binutils 和支持 AAC 编码的 FFmpeg。系统 FFmpeg 只用于生成合成输入；实际解码使用[构建工具](../tools/build_decoder.py)校验源码并构建的静态程序，只开放 `fd` 和 `pipe`。已有 FFmpeg 7.1.6 和 musl 1.2.6 源码归档时可给构建命令追加 `--sources 目录`。
-
-```sh
-work=$(mktemp -d)
-python3.14 -IB tools/build_decoder.py --output "$work/decoder"
-python3.14 -BS -m tests.audio --decoder-bin "$work/decoder/bin" --encoder "$(command -v ffmpeg)"
-```
-
-[验收脚本](../tests/audio.py)检查 WAV、AAC、单双声道、重采样、截断输入、多音轨和 AAC 中间 20 ms 断点。把匿名 PCM 文件交给环境音处理器，验证 199 ms 尾窗不产生事件、200 ms 恰好达标，以及 30 分钟录音的 60 窗。`--quick` 跳过长录音。用完核对并清理本次临时目录。
-
-[解码入口](../modules/ambient/decoder.py)要求传入原件的采集时长 `span`。默认从模块自身的 `bin/` 取 `ffprobe` 和 `ffmpeg`；离线验收传入刚构建的工具目录，不从系统 PATH 查找解码程序。模块不再维护独立的外部工具摘要配置。
-
-FFmpeg 可能成功读取截断的 MP4 尾部，也可能忽略短暂的时间断点。因此保留外层长度与 AAC 时间连续性检查，不再解析嵌套容器、遍历 WAV 数据块或逐包核对文件位置。100 ms 只用于比对有效音频与采集时长，不能用来容忍解码短读。
-
-## 真实 PANNs 推理
-
-仅显式执行，不在常规单测或 CI 下载模型。以下是构建机上的验证步骤，不是最终用户的安装要求。沿用上节的 `work` 和受限解码器，使用 Linux CPython 3.14、uv。模型权重约 327 MB，模型和运行环境均留在仓库外。
-
-```sh
-: "${work:?请先完成受限解码器构建}"
-uv venv --python 3.14 "$work/cpu"
-uv pip install --python "$work/cpu/bin/python" --only-binary :all: -r tools/panns-cpu.txt
-python3.14 -BS -m tools.prepare_panns --output "$work/models"
-"$work/cpu/bin/python" -B -m tests.panns --assets "$work/models" \
-  --decoder-bin "$work/decoder/bin" --encoder "$(command -v ffmpeg)"
-```
-
-[资源准备工具](../tools/prepare_panns.py)按[原模型清单](https://github.com/eupho-project/eupho-server/blob/26563fb584af16a3d98e507a71804cced6a80e8c/modules/preprocessing/recording/runtime/assets.json#L104-L115)取得权重和标签。若已有 `panns.pth`、`class_labels_indices.csv`，准备命令追加 `--sources 目录` 即只从本地复制。核对长度与 SHA-256 后才生成目标目录，不覆盖已有目录。仅准备阶段需要获取资源；运行时缺失或校验失败即报错，不联网补齐。使用完毕后核对并清理临时目录。
-
-[程序入口](../modules/ambient/panns.py) `analyze` 是单任务同步调用，不在 RPC 事件循环内执行。默认模型目录为模块下的 `models/`。每次调用用同一个已校验的文件句柄执行 `torch.load(weights_only=True, map_location="cpu")`，按 CSV 索引绑定类别。短尾只为池化补足 320 ms，输出裁为实际采样数除以 160 向上取整；整 10 ms 边界不保留额外的 STFT 末帧。
-
-[推理验收](../tests/panns.py)只生成合成输入：静音 WAV 应返回零条；30.2 秒 WAV 和 AAC 均需产生 `Sine wave` 候选，时间不得越过录音或分窗边界。模型在 [PyTorch 和 torchaudio CPU 环境](../tools/panns-cpu.txt)直接使用检查点内的频谱核、Mel 滤波器和网络权重，不依赖上游包的联网初始化。测试通过不代表真实环境音准确率或吞吐量达标。
-
-**可选的上游对照**：另建同版本 CPU 环境，加装 `panns-inference==0.1.1`、`torchlibrosa==0.1.0`、`librosa==0.11.0`，给验收命令追加 `--reference`。用临时 HOME 提供已验证的标签表，以[原先的模型参数](https://github.com/eupho-project/eupho-server/blob/26563fb584af16a3d98e507a71804cced6a80e8c/modules/preprocessing/recording/runtime/recognize.py#L212-L258)比对类别顺序及五组窗口的全部有效分数（`rtol=1e-5`、`atol=1e-6`）。发布前仍需在 Linux ARM64 验证自足运行环境以及[再分发条件](../NOTICE)。
-
-## 装配与宿主验收
-
-[模块入口](../modules/ambient/main.py)使用随包的 Tenon Python SDK 处理标准流，不导入 Eupho。按 [Core 任务协议](https://github.com/eupho-project/eupho-server/blob/49bce3130843892e4f42167e78f7dd9c8be3229d/docs/development/live-tasks.md)处理一次 `start`。在领取时的绑定上读取原件，在匿名文件中解码；[单次推理进程](../modules/ambient/worker.py)只接收只读 PCM、采样数、时间和设置，不接触 Core 句柄或密钥。仅在正常退出后发送候选。[协议单测](../tests/test_module.py)覆盖调用方、设置、连续派单、换绑、取消回收、错误和不明回执。
-
-以下只在非 root Linux 构建机执行。使用同一目标架构的便携 CPython 3.14、原生 CPU 依赖和解码器，不复制已有虚拟环境。`TENON_SRC` 是 [Tenon 固定检出](https://github.com/eupho-project/tenon-host/tree/f219643ad5ac42f9b418a0eafac7bf1f1f4b4157)，`EUPHO_SRC` 是 [Core 固定检出](https://github.com/eupho-project/eupho-server/tree/49bce3130843892e4f42167e78f7dd9c8be3229d)，二者均使用绝对路径。沿用上节 `work` 中已准备的模型和解码器。
+配套基线：[Tenon](https://github.com/eupho-project/tenon-host/tree/8fb1d2f17869e613205c12a8c707b6475344ebfb) 和 [Eupho Core 0.13.0](https://github.com/eupho-project/eupho-server/tree/abe60cc1fad7d1c91c96e212fc49dddd3ba83edc)。以下只用于新建的隔离测试根，不对正在运行的实例执行管理命令。先准备受信 `TENON` 二进制和含本改造的 Git 来源。未合入的改动不能通过远端 `dev` 验证；可以用本机仓库绝对路径和已提交的完整修订。
 
 ```sh
 set -eu
-: "${work:?}" "${TENON_SRC:?}" "${EUPHO_SRC:?}"
-uv python install 3.14 --install-dir "$work/python" --no-bin
-uv pip install --python 3.14 --target "$work/packages" --only-binary :all: -r tools/panns-cpu.txt
-python3.14 -BS -m tools.pack "$work/eupho.audio" \
-  --python "$work/python/cpython-3.14-linux-$(uname -m)-gnu" --packages "$work/packages" \
-  --tenon "$TENON_SRC" --decoder "$work/decoder" --models "$work/models"
-python3.14 -BS -c 'from tests.audio import tone; import sys; sys.stdout.buffer.write(tone(32000))' > "$work/tone.wav"
+: "${TENON:?宿主绝对路径}" "${URL:?受信 Git URL 或本地仓库绝对路径}" "${REF:?分支、标签或完整提交}"
+WORK=$(mktemp -d /var/tmp/eupho-check.XXXXXXXX)
+ROOT="$WORK/runtime"
+"$TENON" --root "$ROOT" inspect --git "$URL" --ref "$REF"
 ```
 
-[装配器](../tools/pack.py)只接受新目标目录。Python、依赖和解码器目录必须是本次构建专用、可信且审阅过的输入，不得混入账号数据或凭据。核对 SDK 及许可证摘要、模型摘要、静态解码器和协议限制，保留第三方声明。清单直接启动包内解释器，不使用系统 `PATH`。`packages` 中的 Python 依赖只加载到推理进程。成品较大，构建与验收需要预留数 GiB；逐文件同步较慢的磁盘可能触发 Core 验收工具的安装超时。
-
-在 Core 目录按[官方验收说明](https://github.com/eupho-project/eupho-server/blob/49bce3130843892e4f42167e78f7dd9c8be3229d/docs/development/tenon.md#模块作者验收)构建宿主、准备开发环境，使用 Docker 的 `postgres:17-alpine`。先静态检查：
+独立审阅来源、提交、完整交付内容、服务许可和指纹。Git 模式只使用 Git 原始文件和执行位，不展开 LFS。也可以将两条命令中的 `--git "$URL" --ref "$REF"` 同时换成干净的源码目录绝对路径。目录模式会递归交付清单选中的目录内的**所有**文件，包括未跟踪文件、隐藏文件及缓存；`.gitignore` 不能保护它们。不要把模型或缓存放入源码树。
 
 ```sh
-TENON="$TENON_SRC/target/release/tenon"
-cargo build --manifest-path "$TENON_SRC/Cargo.toml" --locked --release
-uv run --project "$EUPHO_SRC" --directory "$EUPHO_SRC" --locked python -m tools.eupho_check package "$work/eupho.audio" --tenon "$TENON"
+"$TENON" --root "$ROOT" install --git "$URL" --ref "$REF" --approve --expected-fingerprint "${APPROVED:?填入已核准的 sha256-v1 指纹}"
+"$TENON" --root "$ROOT" status
 ```
 
-独立审核包和完整指纹后，才可把核准值填入 `APPROVED`，在临时实例执行合成任务。不要自动把检查输出当作批准。此命令会运行真实模型，不接入已有实例；零条也是合法的业务结果，但本例应检测到音调。
+安装时不执行模块。只有实际启动或显式预热 `ambient` 才准备环境音依赖。`--ref` 固定完整提交时不会自动跟随分支。Eupho Core 0.13.0 使用全新 v1 实例；不得对旧实例原地升级或自动继承授权。仅将同名 `eupho.audio` 目录包换到 Git 来源时，使用显式 `upgrade --git`，不是直接 `--tracked`；变更须先停宿主、核查存储兼容性、备份、独立复核新来源及指纹，并同步实例的来源审批策略。详见 [Tenon 交付与升级](https://github.com/eupho-project/tenon-host/blob/8fb1d2f17869e613205c12a8c707b6475344ebfb/docs/developer/delivery.md)。
+
+## 模块预热
+
+以模块运行账号在**已安装的只读包根**执行。下面假定新实例只安装过一次该包；若存在多份，先按实际生效版本核对，不能猜测。缓存必须是包外、运行账号拥有、权限 0700 的真实目录。预热不读 stdin，stdout 只留给 Tenon；不会注册服务或触发推理。
 
 ```sh
-uv run --project "$EUPHO_SRC" --directory "$EUPHO_SRC" --locked python -m tools.eupho_check processor "$work/eupho.audio" \
-  --tenon "$TENON" --approve "${APPROVED:?需核准 sha256-v1 指纹}" --module eupho.audio.ambient \
-  --input "$work/tone.wav" --type audio --media-type audio/wav --duration-ms 2000 --timeout 120
+export TENON_MODULE_CACHE="$ROOT/cache/eupho.audio.ambient"
+mkdir -p -m 700 "$TENON_MODULE_CACHE"
+set -- "$ROOT"/packages/eupho.audio/*
+test "$#" = 1
+PKG=$1
+(cd "$PKG" && ./launch ambient --prewarm)
 ```
 
-常规 CI 不下载真实模型或启动此验收。ARM64 实机验证、私人材料与部署需另行授权。
+[启动器](../launch)持锁准备当前架构的 uv 和受管 Python 3.14.8，按 [uv.lock](../uv.lock) 安装 SDK 和 `ambient` 依赖组。[准备逻辑](../modules/ambient/prepare.py)对照[资源清单](../modules/ambient/assets.json)，只补齐缺失或损坏的权重与类别表。每项在同文件系统临时目录校验长度与 SHA-256 后原子替换；旧摘要仍可用于回退。缓存不属于 Tenon 程序指纹，必须与业务数据分开保护。不要在运行中清空或移动缓存。
+
+首次准备需要可用的 Git、系统 CA 和网络。网络慢时可先单独预热，正常启动最多 600 秒。无法访问模型站时，可以指定**仅含本地模型输入**的受信目录，使用未改名的 `panns.pth` 和 `class_labels_indices.csv`：
+
+```sh
+(cd "$PKG" && ./launch ambient --prewarm --sources "${MODEL_INPUTS:?模型目录绝对路径}")
+```
+
+`--sources` 只改变两项模型资源来源，缺失或损坏不回退联网；Python、Git SDK 和 wheel 的冷缓存仍需要网络。启动器先离线同步依赖，失败才按同一份锁在线获取。如果宿主只报告 `broken pipe` 或启动超时，请先在已停止的隔离根执行前述 `--prewarm`，从 stderr 区分 Git、Python、wheel 和模型下载失败。保留已验证的缓存，修复网络后重试，不要修改校验值。预热完成后，在同一机器同一目录断网重启，确认没有再次下载、模型文件未重写，且初始化帧和 `describe` 正常。
+
+## 真实 PANNs 推理
+
+在声音仓库源码根单独执行；使用上述已预热环境。仅显式运行，不在常规 CI 下载权重。测试脚本仅合成非私人音频。
+
+```sh
+"$TENON_MODULE_CACHE/venv/bin/python" -B -m tests.panns --encoder "$(command -v ffmpeg)"
+```
+
+[推理验收](../tests/panns.py)检查静音 WAV 零条、30.2 秒 WAV 和 AAC 的音调事件及时间边界。可另建同版本 CPU 环境，加装 `panns-inference==0.1.1`、`torchlibrosa==0.1.0`、`librosa==0.11.0` 后追加 `--reference`，按[原模型参数](https://github.com/eupho-project/eupho-server/blob/26563fb584af16a3d98e507a71804cced6a80e8c/modules/preprocessing/recording/runtime/recognize.py#L212-L258)对照全部有效分数。不要修改正式运行的模块虚拟环境。
+
+## 官方 Core 验收
+
+按[官方指南](https://github.com/eupho-project/eupho-server/blob/abe60cc1fad7d1c91c96e212fc49dddd3ba83edc/docs/developer/testing.md)准备受信 Core 源码、Tenon 及 Docker。`eupho_check` 接受本地目录，不是 Git 来源管理器。指定与待验提交相同的干净源码树，使用它自己的检查指纹。动态检查会新建临时运行根，不复用上面的预热环境，目标模块可能重新下载依赖与模型。`--timeout` 是任务等待时间，不延长冷启动期限。
+
+```sh
+SRC=$PWD
+python3.14 -BS -c 'from tests.audio import tone; import sys; sys.stdout.buffer.write(tone(32000))' > "$WORK/tone.wav"
+uv run --directory "${EUPHO_SRC:?Core 根目录}" --locked python -m tools.eupho_check package "$SRC" --tenon "$TENON"
+# 审阅后独立填入本地目录的指纹，再运行动态检查。
+uv run --directory "$EUPHO_SRC" --locked python -m tools.eupho_check processor "$SRC" \
+    --module eupho.audio.ambient --tenon "$TENON" --approve "${DIR_FP:?已核准指纹}" \
+    --input "$WORK/tone.wav" --type audio --media-type audio/wav --duration-ms 2000 --timeout 120
+```
+
+确认有一条结果。验收后核实临时进程和实例已退出，再清理测试目录。合成事件不证明真实识别质量、吞吐指标、ARM64 实机或线上升级通过。

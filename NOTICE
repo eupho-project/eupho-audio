@@ -16,10 +16,15 @@ The original project history remains in the source repository.
 The short-recording prototype was retired. Its audio input, decoder and tests
 were adapted for ambient sound events. This license does not relicense
 third-party materials.
-The optional decoder tool builds FFmpeg (LGPL-2.1-or-later configuration) and
-musl separately; keep their accompanying licenses, notices, source archives and
-rebuild instructions together when distributing that bundle. Neither those
-binaries nor third-party model weights are distributed in this tree.
+Source delivery and launch are adapted from eupho-project/eupho-package-template at
+812b8a797db7df86f85a3031afe5cc64a0455303 (Apache-2.0).
+This tree includes the Linux aarch64 and x86_64 releases of Astral uv 0.13.6
+(see vendor/uv), and restricted static FFmpeg/FFprobe 7.1.6 with musl 1.2.6.
+Keep the corresponding licenses, notices, exact source archives and rebuild
+script under vendor/decoder/share with both sets of executables. See
+vendor/decoder/share/licenses/NOTICE.txt. The enclosed script corresponds to
+these binaries (f25c3697f4262621f07cd408301ba4aa5a6aaef4, before the
+project rename). No PANNs weights are distributed here.
 
 The local CPU forward pass implements the Cnn14_DecisionLevelMax architecture
 and is checked against Qiuqiang Kong's panns-inference 0.1.1:
