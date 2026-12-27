@@ -1,4 +1,4 @@
-"""ear.processor 2.0 入口。Tenon 管理连接；每次只处理一份已获授权的录音。"""
+"""eupho.processor 2.0 入口。Tenon 管理连接；每次只处理一份已获授权的录音。"""
 
 import asyncio
 import json
@@ -22,7 +22,7 @@ from modules.ambient.source import STALLED, receive_source
 from modules.ambient.worker import infer
 
 type Frame = dict[str, Any]
-CORE = "ear.core.main"
+CORE = "eupho.core.main"
 DESCRIPTION: Frame = json.loads((MODULE / "description.json").read_bytes())
 INPUT = {
     "type",
@@ -64,7 +64,7 @@ class Processor:
         self.finishing = False
 
     def binding(self) -> str | None:
-        return self.link.select("ear.task_context", CORE, "3.0")
+        return self.link.select("eupho.task_context", CORE, "3.0")
 
     async def invoke(self, _: int, params: Frame) -> Frame:
         args = _object(params.get("arguments"))
@@ -72,7 +72,7 @@ class Processor:
         binding = self.binding()
         if (
             not binding
-            or params.get("service") != "ear.processor"
+            or params.get("service") != "eupho.processor"
             or params.get("version") != "2.0"
             or caller.get("module") != CORE
             or not isinstance(caller.get("instance"), str)

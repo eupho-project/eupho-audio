@@ -20,7 +20,7 @@ class InputStreamTests(IsolatedAsyncioTestCase):
 
     async def receive(self, data: bytes, payload: bytes) -> None:
         channel: dict[str, Any] = {
-            "endpoint": "ear-task-" + secrets.token_hex(16),
+            "endpoint": "eupho-task-" + secrets.token_hex(16),
             "size": len(data),
             "key": secrets.token_hex(32),
         }
@@ -57,7 +57,7 @@ class InputStreamTests(IsolatedAsyncioTestCase):
 
     async def test_invalid_channel_never_connects(self) -> None:
         channel: dict[str, Any] = {
-            "endpoint": "ear-task-" + secrets.token_hex(16),
+            "endpoint": "eupho-task-" + secrets.token_hex(16),
             "size": 1,
             "key": secrets.token_hex(32),
         }

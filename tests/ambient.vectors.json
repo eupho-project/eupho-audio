@@ -8,7 +8,7 @@
   },
   "example_record": {
     "type": "ambient",
-    "format": "ear_audio.ambient.v1",
+    "format": "eupho_audio.ambient.v1",
     "evidence": "inferred",
     "started_at": "2026-12-25T02:00:29.750Z",
     "ended_at": "2026-12-25T02:00:30.000Z",

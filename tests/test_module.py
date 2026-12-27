@@ -27,9 +27,9 @@ INPUT: main.Frame = {
 }
 START = {"handle": "test-task", "input": INPUT, "settings": SETTINGS}
 REQUEST = {
-    "service": "ear.processor",
+    "service": "eupho.processor",
     "version": "2.0",
-    "caller": {"module": "ear.core.main", "instance": "r1"},
+    "caller": {"module": "eupho.core.main", "instance": "r1"},
     "method": "start",
     "arguments": START,
 }
@@ -44,7 +44,11 @@ class Peer:
         self.bad_ack = ""
 
     def select(self, service: str, provider: str, version: str) -> str | None:
-        if (service, provider, version) == ("ear.task_context", "ear.core.main", "3.0"):
+        if (service, provider, version) == (
+            "eupho.task_context",
+            "eupho.core.main",
+            "3.0",
+        ):
             return self.binding
         return None
 
@@ -92,7 +96,7 @@ class ModuleTests(IsolatedAsyncioTestCase):
         for invalid in (
             REQUEST | {"caller": {"module": "other", "instance": "r2"}},
             REQUEST | {"version": "1.0"},
-            REQUEST | {"service": "ear.app"},
+            REQUEST | {"service": "eupho.app"},
             describe | {"arguments": START},
             REQUEST | {"arguments": {"input": INPUT, "handle": "test-task"}},
             REQUEST
@@ -213,12 +217,12 @@ class ModuleTests(IsolatedAsyncioTestCase):
         (module,) = doc["modules"]
         self.assertEqual(
             (doc["package"]["namespace"], doc["package"]["id"], module["id"]),
-            ("ear", "audio", "ambient"),
+            ("eupho", "audio", "ambient"),
         )
-        self.assertEqual(module["provides"], {"ear.processor": ["2.0"]})
+        self.assertEqual(module["provides"], {"eupho.processor": ["2.0"]})
         self.assertEqual(
             module["requires"],
-            [{"service": "ear.task_context", "version": "3.0", "optional": False}],
+            [{"service": "eupho.task_context", "version": "3.0", "optional": False}],
         )
         self.assertTrue(all((ROOT / MODULE / name).is_file() for name in FILES))
         p = self.scratch

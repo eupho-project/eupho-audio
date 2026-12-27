@@ -25,7 +25,7 @@ FILES = (
     "cnn14.py",
     "description.json",
 )
-# 核对 Ear Core 锁定的 Tenon f219643ad5ac42f9b418a0eafac7bf1f1f4b4157 单文件 SDK。
+# 核对本包固定的 Tenon f219643ad5ac42f9b418a0eafac7bf1f1f4b4157 单文件 SDK。
 SDK = {
     "tenon_sdk/__init__.py": (
         "tenon_sdk.py",

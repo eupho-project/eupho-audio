@@ -17,7 +17,7 @@ async def receive_source(
     if (
         set(channel) != {"endpoint", "key", "size"}
         or not isinstance(channel["endpoint"], str)
-        or not re.fullmatch("ear-task-[0-9a-f]{32}", channel["endpoint"])
+        or not re.fullmatch("eupho-task-[0-9a-f]{32}", channel["endpoint"])
         or not isinstance(channel["key"], str)
         or not re.fullmatch("[0-9a-f]{64}", channel["key"])
         or type(expected) is not int

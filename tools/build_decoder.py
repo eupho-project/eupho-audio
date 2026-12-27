@@ -14,7 +14,7 @@ import urllib.request
 from contextlib import ExitStack
 from pathlib import Path
 
-# FFmpeg's signed 7.1 maintenance line preserves EAR's strict packet timeline contract.
+# FFmpeg's signed 7.1 maintenance line preserves Eupho's strict packet timeline contract.
 # Release signing fingerprint: FCF986EA15E6E293A5644F10B4322F04D67658D8.
 FFMPEG = "ffmpeg-7.1.6.tar.xz"
 MUSL = "musl-1.2.6.tar.gz"
@@ -33,7 +33,7 @@ FLAGS = (
     "--cc=musl-gcc",
     "--host-cc=gcc",  # Build-time helper bin2c must run before the private toolchain is installed.
     "--disable-iconv",
-    "--prefix=/ear-decoder",
+    "--prefix=/eupho-decoder",
     "--disable-autodetect",
     "--disable-everything",
     "--disable-shared",
@@ -135,7 +135,9 @@ def build(output: Path, cache: Path | None) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
         staging = stack.enter_context(
-            tempfile.TemporaryDirectory(prefix=".ear-decoder-stage-", dir=output.parent)
+            tempfile.TemporaryDirectory(
+                prefix=".eupho-decoder-stage-", dir=output.parent
+            )
         )
         stage = Path(staging) / "decoder"
         archives = stage / "share" / "source"
@@ -144,7 +146,7 @@ def build(output: Path, cache: Path | None) -> None:
         # or extracting any source, including a disconnected rebuild.
         sources = [source(name, archives, cache) for name in SOURCES]
         working = stack.enter_context(
-            tempfile.TemporaryDirectory(prefix="ear-decoder-src-", dir="/var/tmp")
+            tempfile.TemporaryDirectory(prefix="eupho-decoder-src-", dir="/var/tmp")
         )
         work = Path(working)
         for archive in sources:
