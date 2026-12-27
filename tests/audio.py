@@ -28,7 +28,7 @@ def tone(frames: int, rate: int = RATE, channels: int = 1) -> bytes:
 
 def encode(encoder: Path, body: bytes, *, tracks: int = 1, gap: bool = False) -> bytes:
     # 独立合成目录，不向编码器暴露数据库、宿主目录或实际采集文件。
-    with TemporaryDirectory(dir="/var/tmp", prefix="ear-tone-") as folder:
+    with TemporaryDirectory(dir="/var/tmp", prefix="eupho-tone-") as folder:
         out = Path(folder) / "tone.m4a"
         subprocess.run(
             [
@@ -97,7 +97,7 @@ async def direct(
 async def verify(bin_dir: Path, encoder: Path, quick: bool = False) -> None:
     for binary in ("ffmpeg", "ffprobe"):
         verify_binary(bin_dir / binary)
-    with TemporaryDirectory(prefix="ear-decode-", dir="/var/tmp") as tmp:
+    with TemporaryDirectory(prefix="eupho-decode-", dir="/var/tmp") as tmp:
         root = Path(tmp)
         frames = 964000
         wav = tone(frames)

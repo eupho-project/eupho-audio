@@ -1,7 +1,7 @@
 manifest_version = 1
 
 [package]
-namespace = "ear"
+namespace = "eupho"
 id = "audio"
 version = "0.1.0"
 
@@ -14,9 +14,9 @@ protocol = "1.0"
 command = ["./python/bin/python3.14", "-ISB", "modules/ambient/main.py"]
 
 [modules.provides]
-"ear.processor" = ["2.0"]
+"eupho.processor" = ["2.0"]
 
 [[modules.requires]]
-service = "ear.task_context"
+service = "eupho.task_context"
 version = "3.0"
 optional = false

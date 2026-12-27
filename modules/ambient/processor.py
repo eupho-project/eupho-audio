@@ -94,7 +94,7 @@ def _events(
                 continue
             yield {
                 "type": "ambient",
-                "format": "ear_audio.ambient.v1",
+                "format": "eupho_audio.ambient.v1",
                 "evidence": "inferred",
                 "started_at": instant(origin + duration(offset + first)),
                 "ended_at": instant(origin + duration(offset + after)),

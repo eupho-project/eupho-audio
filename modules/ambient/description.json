@@ -12,13 +12,13 @@
   "outputs": [
     {
       "type": "ambient",
-      "format": "ear_audio.ambient.v1",
+      "format": "eupho_audio.ambient.v1",
       "evidence": "inferred"
     }
   ],
   "formats": [
     {
-      "name": "ear_audio.ambient.v1",
+      "name": "eupho_audio.ambient.v1",
       "template": "{label}",
       "definition": {
         "type": "object",

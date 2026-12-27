@@ -122,7 +122,7 @@ def run(assets: Path, binaries: Path, encoder: Path, scratch: Path) -> None:
                 end - origin - timedelta(microseconds=1)
             ) // timedelta(seconds=30)
             assert row["data"]["model_version"] == panns.VERSION
-            assert row["format"] == "ear_audio.ambient.v1"
+            assert row["format"] == "eupho_audio.ambient.v1"
             assert 0.5 <= row["data"]["score"] <= 1
         print(
             media, span, len(rows), "条候选", sorted({r["data"]["label"] for r in rows})
@@ -138,7 +138,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not __debug__ or os.getuid() == 0:
         parser.error("需要非 root 账号，不能关闭断言")
-    with TemporaryDirectory(dir="/var/tmp", prefix="ear-panns-check-") as tmp:
+    with TemporaryDirectory(dir="/var/tmp", prefix="eupho-panns-check-") as tmp:
         if args.reference:
             compare(args.assets, Path(tmp))
         run(
