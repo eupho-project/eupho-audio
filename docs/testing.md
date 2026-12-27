@@ -56,9 +56,9 @@ python3.14 -BS -m tools.prepare_panns --output "$work/models"
 
 ## 装配与宿主验收
 
-[模块入口](../modules/ambient/main.py)使用随包的 Tenon Python SDK 处理标准流，不导入 Eupho。按 [Core 任务协议](https://github.com/eupho-project/eupho-server/blob/2932cb316a3a4157d30d8066cd13e9b9d059af41/docs/development/live-tasks.md)处理一次 `start`。在领取时的绑定上读取原件，在匿名文件中解码；[单次推理进程](../modules/ambient/worker.py)只接收只读 PCM、采样数、时间和设置，不接触 Core 句柄或密钥。仅在正常退出后发送候选。[协议单测](../tests/test_module.py)覆盖调用方、设置、连续派单、换绑、取消回收、错误和不明回执。
+[模块入口](../modules/ambient/main.py)使用随包的 Tenon Python SDK 处理标准流，不导入 Eupho。按 [Core 任务协议](https://github.com/eupho-project/eupho-server/blob/0f9d0bc940c493af56f7bfd42f01e8e04773368a/docs/development/live-tasks.md)处理一次 `start`。在领取时的绑定上读取原件，在匿名文件中解码；[单次推理进程](../modules/ambient/worker.py)只接收只读 PCM、采样数、时间和设置，不接触 Core 句柄或密钥。仅在正常退出后发送候选。[协议单测](../tests/test_module.py)覆盖调用方、设置、连续派单、换绑、取消回收、错误和不明回执。
 
-以下只在非 root Linux 构建机执行。使用同一目标架构的便携 CPython 3.14、原生 CPU 依赖和解码器，不复制已有虚拟环境。`TENON_SRC` 是 [Tenon 固定检出](https://github.com/eupho-project/tenon-host/tree/f219643ad5ac42f9b418a0eafac7bf1f1f4b4157)，`EUPHO_SRC` 是 [Core 固定检出](https://github.com/eupho-project/eupho-server/tree/2932cb316a3a4157d30d8066cd13e9b9d059af41)，二者均使用绝对路径。沿用上节 `work` 中已准备的模型和解码器。
+以下只在非 root Linux 构建机执行。使用同一目标架构的便携 CPython 3.14、原生 CPU 依赖和解码器，不复制已有虚拟环境。`TENON_SRC` 是 [Tenon 固定检出](https://github.com/eupho-project/tenon-host/tree/f219643ad5ac42f9b418a0eafac7bf1f1f4b4157)，`EUPHO_SRC` 是 [Core 固定检出](https://github.com/eupho-project/eupho-server/tree/0f9d0bc940c493af56f7bfd42f01e8e04773368a)，二者均使用绝对路径。沿用上节 `work` 中已准备的模型和解码器。
 
 ```sh
 set -eu
@@ -73,7 +73,7 @@ python3.14 -BS -c 'from tests.audio import tone; import sys; sys.stdout.buffer.w
 
 [装配器](../tools/pack.py)只接受新目标目录。Python、依赖和解码器目录必须是本次构建专用、可信且审阅过的输入，不得混入账号数据或凭据。核对 SDK 及许可证摘要、模型摘要、静态解码器和协议限制，保留第三方声明。清单直接启动包内解释器，不使用系统 `PATH`。`packages` 中的 Python 依赖只加载到推理进程。成品较大，构建与验收需要预留数 GiB；逐文件同步较慢的磁盘可能触发 Core 验收工具的安装超时。
 
-在 Core 目录按[官方验收说明](https://github.com/eupho-project/eupho-server/blob/2932cb316a3a4157d30d8066cd13e9b9d059af41/docs/development/tenon.md#模块作者验收)构建宿主、准备开发环境，使用 Docker 的 `postgres:17-alpine`。先静态检查：
+在 Core 目录按[官方验收说明](https://github.com/eupho-project/eupho-server/blob/0f9d0bc940c493af56f7bfd42f01e8e04773368a/docs/development/tenon.md#模块作者验收)构建宿主、准备开发环境，使用 Docker 的 `postgres:17-alpine`。先静态检查：
 
 ```sh
 TENON="$TENON_SRC/target/release/tenon"

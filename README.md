@@ -35,7 +35,9 @@ AudioSet 527 类各自按 10 ms 网格过滤。模型将较粗的预测做最近
 
 ## 包与身份
 
-按 [Eupho Package 模板](https://github.com/eupho-project/eupho-package-template/tree/1dc0d49703f33da09ede2912b5fcf32066ef48de)组织。[装配工具](tools/pack.py)将便携 Python、SDK、推理依赖、权重、类别表和解码器装入同一个包。只安装受审成品，不安装源码目录。后续纯 ASR 使用独立身份 `eupho.audio.asr`，单独授权、单独读原件，不做说话人识别或编号，不提供通用推理服务。
+按 [Eupho Package 模板](https://github.com/eupho-project/eupho-package-template/tree/7ad5051d3cb6907852f00ed88845c3c06a49d31d)组织。[装配工具](tools/pack.py)将便携 Python、SDK、推理依赖、权重、类别表和解码器装入同一个包。只安装受审成品，不安装源码目录。后续纯 ASR 使用独立身份 `eupho.audio.asr`，单独授权、单独读原件，不做说话人识别或编号，不提供通用推理服务。
+
+从 `ear.audio.ambient` 切换时按新包安装，重新批准服务许可和用户输入范围。旧授权、个人设置、任务和历史格式 `ear_audio.ambient.v1` 不转移、不改写。
 
 模块只接受 `eupho.core.main` 的调用。确认接手后按本次设置快照处理，原件只读一次。候选逐条等待回执，最后由 Core 核验原件长度和 SHA-256 并整批发布。撤权不打断已领取任务；宿主停机或绑定丢失则取消本次工作。输入不适用走 `reject`，运行故障走 `fail`，未知终态不重发。
 
