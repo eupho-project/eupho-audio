@@ -17,6 +17,7 @@ if __name__ == "__main__":
 
 from modules.ambient.decoder import InvalidAudio, decode
 from modules.ambient.pcm import MAX_INPUT
+from modules.ambient.prepare import models
 from modules.ambient.processor import Settings
 from modules.ambient.source import STALLED, receive_source
 from modules.ambient.worker import infer
@@ -212,6 +213,7 @@ async def main() -> None:
             config
             or not processor.binding()
             or not Path(link.resources["runtime"]).is_dir()
+            or Path(link.resources["cache"]) != models().parent
         ):
             raise ValueError("invalid deployment")
 

@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, patch
 from modules.ambient import main, worker
 from modules.ambient.decoder import InvalidAudio
 from modules.ambient.pcm import MAX_INPUT, RATE
-from tools.pack import FILES, MODULE, ROOT, pack
 
 SETTINGS = {"threshold": 0.5, "minimum_duration_ms": 200, "category_filter": "all"}
 INPUT: main.Frame = {
@@ -212,8 +211,8 @@ class ModuleTests(IsolatedAsyncioTestCase):
             self.assertTrue(cancelled.is_set())
             self.assertEqual([m for m, _ in self.peer.calls], ["open"])
 
-    def test_manifest_and_no_overwrite(self) -> None:
-        doc = tomllib.loads((ROOT / "package.toml").read_text())
+    def test_manifest(self) -> None:
+        doc = tomllib.loads((main.ROOT / "package.toml").read_text())
         (module,) = doc["modules"]
         self.assertEqual(
             (doc["package"]["namespace"], doc["package"]["id"], module["id"]),
@@ -224,10 +223,8 @@ class ModuleTests(IsolatedAsyncioTestCase):
             module["requires"],
             [{"service": "eupho.task_context", "version": "3.0", "optional": False}],
         )
-        self.assertTrue(all((ROOT / MODULE / name).is_file() for name in FILES))
-        p = self.scratch
-        with self.assertRaises(FileExistsError):
-            pack(p, python=p, packages=p, tenon=p, decoder=p, models=p)
+        self.assertEqual(module["command"], ["./launch", "ambient"])
+        self.assertTrue(os.access(main.ROOT / "launch", os.X_OK))
 
     async def test_cancel_reaps_inference_process(self) -> None:
         stub = self.scratch / "stub.py"
@@ -237,6 +234,7 @@ class ModuleTests(IsolatedAsyncioTestCase):
         with (
             TemporaryFile(dir=self.scratch) as pcm,
             patch.object(worker, "__file__", str(stub)),
+            patch.dict(os.environ, TENON_MODULE_CACHE=str(self.scratch)),
         ):
             task = asyncio.create_task(
                 worker.infer(

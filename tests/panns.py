@@ -12,7 +12,9 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from unittest.mock import patch
 
 from modules.ambient import panns
+from modules.ambient.decoder import BIN
 from modules.ambient.pcm import RATE
+from modules.ambient.prepare import LABELS, WEIGHTS, asset_path, models, verify
 from modules.ambient.processor import STEP, TICK
 from tests.audio import encode, tone
 from tools.build_decoder import verify as verify_binary
@@ -26,10 +28,10 @@ def compare(assets: Path, scratch: Path) -> None:
     labels.mkdir()
     # 上游导入时查找此路径，不让它触发下载或使用真正的用户目录。
     with (
-        (assets / panns.LABELS).open("rb") as src,
-        (labels / panns.LABELS).open("xb") as dst,
+        asset_path(assets, LABELS).open("rb") as src,
+        (labels / LABELS).open("xb") as dst,
     ):
-        panns.verify(src, panns.LABELS)
+        verify(src, LABELS)
         shutil.copyfileobj(src, dst)
     with patch.dict(os.environ, HOME=str(scratch), MPLBACKEND="Agg"):
         reference = (
@@ -45,8 +47,8 @@ def compare(assets: Path, scratch: Path) -> None:
             )
             .eval()
         )
-    with (assets / panns.WEIGHTS).open("rb") as src:
-        panns.verify(src, panns.WEIGHTS)
+    with asset_path(assets, WEIGHTS).open("rb") as src:
+        verify(src, WEIGHTS)
         reference.load_state_dict(
             torch.load(src, map_location="cpu", weights_only=True)["model"]
         )
@@ -131,11 +133,13 @@ def run(assets: Path, binaries: Path, encoder: Path, scratch: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--assets", required=True, type=Path)
-    parser.add_argument("--decoder-bin", required=True, type=Path)
+    parser.add_argument("--assets", type=Path, help="已预热的模型缓存目录")
+    parser.add_argument("--decoder-bin", default=BIN, type=Path)
     parser.add_argument("--encoder", required=True, type=Path)
     parser.add_argument("--reference", action="store_true", help="另与上游实现比对")
     args = parser.parse_args()
+    if args.assets is None:
+        args.assets = models()
     if not __debug__ or os.getuid() == 0:
         parser.error("需要非 root 账号，不能关闭断言")
     with TemporaryDirectory(dir="/var/tmp", prefix="eupho-panns-check-") as tmp:

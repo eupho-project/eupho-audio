@@ -11,8 +11,12 @@ permissions:
 
 jobs:
   ambient:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -21,22 +25,18 @@ jobs:
         with:
           version: '0.13.6'
           enable-cache: false
-      - name: Static checks and offline tests
+      - name: Check source delivery and run offline tests
         run: |
-          uv python install 3.14
+          uv python install 3.14.8
+          uv lock --check --offline
           uvx ruff@0.17.7 check .
           uvx ruff@0.17.7 format --check .
-          uvx pyright@1.1.414 --pythonpath "$(uv python find 3.14)"
-          "$(uv python find 3.14)" -BS -m unittest -v
-      - name: Build restricted decoder and test synthetic WAV and AAC
+          uvx pyright@1.1.414 --pythonpath "$(uv python find 3.14.8)"
+          sh -n launch
+          "$(uv python find 3.14.8)" -BS -m unittest -v
+      - name: Bundled restricted decoder with synthetic WAV and AAC
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg
-          src="$RUNNER_TEMP/sources"
-          mkdir "$src"
-          curl -fsSL --retry 3 --max-time 150 https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz -o "$src/ffmpeg-7.1.6.tar.xz"
-          curl -fsSL --retry 2 --max-time 60 https://musl.libc.org/releases/musl-1.2.6.tar.gz -o "$src/musl-1.2.6.tar.gz" || \
-            curl -fsSL --retry 2 --max-time 60 https://sources.buildroot.net/musl/musl-1.2.6.tar.gz -o "$src/musl-1.2.6.tar.gz"
-          python=$(uv python find 3.14)
-          "$python" -IB tools/build_decoder.py --sources "$src" --output "$RUNNER_TEMP/decoder"
-          "$python" -BS -m tests.audio --decoder-bin "$RUNNER_TEMP/decoder/bin" --encoder /usr/bin/ffmpeg
+          "$(uv python find 3.14.8)" -BS -m tests.audio \
+            --decoder-bin "$PWD/vendor/decoder/$(uname -m)" --encoder /usr/bin/ffmpeg

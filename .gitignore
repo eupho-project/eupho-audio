@@ -25,7 +25,7 @@ __pycache__/
 *.pem
 *.key
 
-# 受限工具、外部推理资源与音频均不随源码发布
+# 不提交运行缓存、模型或音频；受审工具及对应源码仅放在 vendor。
 /decoder/
 /sources/
 /models/
@@ -47,3 +47,6 @@ decoder.json
 *.aac
 *.tar.xz
 *.tar.gz
+!/vendor/uv/uv-*-unknown-linux-musl.tar.gz
+!/vendor/decoder/share/source/ffmpeg-7.1.6.tar.xz
+!/vendor/decoder/share/source/musl-1.2.6.tar.gz

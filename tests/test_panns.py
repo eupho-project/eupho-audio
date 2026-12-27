@@ -9,8 +9,8 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 from modules.ambient import panns
+from modules.ambient.prepare import FILES, LABELS, WEIGHTS, asset_path, prepare
 from modules.ambient.processor import STEP, TICK, process
-from tools.prepare_panns import prepare
 
 
 def table() -> bytes:
@@ -21,12 +21,20 @@ def table() -> bytes:
 class AssetTests(TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        files = {panns.LABELS: table(), panns.WEIGHTS: b"synthetic checkpoint"}
-        pins = {}
+        files = {LABELS: table(), WEIGHTS: b"synthetic checkpoint"}
+        self.sources = self.root / "inputs"
+        self.sources.mkdir()
         for name, content in files.items():
-            (self.root / name).write_bytes(content)
-            pins[name] = len(content), hashlib.sha256(content).hexdigest()
-        self.enterContext(patch.dict(panns.FILES, pins))
+            (self.sources / name).write_bytes(content)
+            self.enterContext(
+                patch.dict(
+                    FILES[name],
+                    size=len(content),
+                    sha256=hashlib.sha256(content).hexdigest(),
+                )
+            )
+        self.cache = self.root / "models"
+        prepare(self.cache, self.sources)
 
     def test_require_exact_column_order_and_unique_ids(self) -> None:
         data = table()
@@ -40,31 +48,74 @@ class AssetTests(TestCase):
             with self.assertRaises(ValueError):
                 panns.labels_from_csv(malformed)
 
-    def test_local_staging_checks_both_assets_before_publish(self) -> None:
-        output = self.root / "models"
+    def test_seed_reuse_and_repair_without_network(self) -> None:
+        target = asset_path(self.cache, WEIGHTS)
+        initial = target.stat()
         with patch("urllib.request.urlopen", side_effect=AssertionError):
-            prepare(output, self.root)
-            with self.assertRaises(FileExistsError):
-                prepare(output, self.root)
-            (self.root / panns.WEIGHTS).write_bytes(b"short")
+            prepare(self.cache)
+            self.assertEqual(target.stat().st_mtime_ns, initial.st_mtime_ns)
+            target.write_bytes(b"damaged")
+            prepare(self.cache, self.sources)
+            self.assertEqual(target.read_bytes(), (self.sources / WEIGHTS).read_bytes())
+            (self.sources / WEIGHTS).write_bytes(b"short")
             with self.assertRaisesRegex(ValueError, "size"):
-                prepare(self.root / "invalid", self.root)
-            self.assertFalse((self.root / "invalid").exists())
+                prepare(self.root / "fresh", self.sources)
+            self.assertFalse(asset_path(self.root / "fresh", WEIGHTS).exists())
+
+    def test_only_changed_digest_downloads_and_failed_update_keeps_old(self) -> None:
+        old = asset_path(self.cache, WEIGHTS)
+        content = b"next checkpoint"
+        with patch.dict(
+            FILES[WEIGHTS],
+            size=len(content),
+            sha256=hashlib.sha256(content).hexdigest(),
+        ):
+            new = asset_path(self.cache, WEIGHTS)
+            for body in (b"x", bytes(len(content)), content + b"x"):
+                with (
+                    patch("urllib.request.urlopen", return_value=BytesIO(body)),
+                    self.assertRaises(ValueError),
+                ):
+                    prepare(self.cache)
+                self.assertFalse(new.exists())
+            with patch(
+                "urllib.request.urlopen", return_value=BytesIO(content)
+            ) as fetch:
+                prepare(self.cache)
+                prepare(self.cache)
+                fetch.assert_called_once()
+                self.assertEqual(fetch.call_args.args[0], FILES[WEIGHTS]["url"])
+            self.assertEqual(new.read_bytes(), content)
+            self.assertEqual(old.read_bytes(), b"synthetic checkpoint")
+
+    def test_interrupted_transfer_and_symlinks_fail_closed(self) -> None:
+        fresh = self.root / "fresh"
+        broken = MagicMock()
+        broken.__enter__.return_value.read.side_effect = [b"part", ConnectionError()]
+        with (
+            patch("urllib.request.urlopen", return_value=broken),
+            self.assertRaises(ConnectionError),
+        ):
+            prepare(fresh)
+        self.assertEqual(list(fresh.iterdir()), [])
+        asset_path(fresh, LABELS).symlink_to(self.sources / LABELS)
+        with self.assertRaises(ValueError):
+            prepare(fresh, self.sources)
 
     def test_tampering_never_reaches_torch(self) -> None:
         with patch.object(panns, "import_module", side_effect=AssertionError):
-            for name in panns.FILES:
-                path = self.root / name
+            for name in FILES:
+                path = asset_path(self.cache, name)
                 original = path.read_bytes()
                 path.write_bytes(bytes(len(original)))
                 with (
                     self.assertRaisesRegex(ValueError, "digest"),
-                    panns.session(self.root),
+                    panns.session(self.cache),
                 ):
                     self.fail("bad asset accepted")
                 path.write_bytes(original)
-            (self.root / panns.WEIGHTS).unlink()
-            with self.assertRaises(FileNotFoundError), panns.session(self.root):
+            asset_path(self.cache, WEIGHTS).unlink()
+            with self.assertRaises(FileNotFoundError), panns.session(self.cache):
                 self.fail("missing weights accepted")
 
     def test_one_load_per_recording_and_bounded_tail(self) -> None:
@@ -100,7 +151,7 @@ class AssetTests(TestCase):
                     frames,
                     start,
                     settings,
-                    panns.session(self.root),
+                    panns.session(self.cache),
                 )
                 self.assertEqual(len(rows), 1 + int(tail == 3200))
                 self.assertEqual(rows[0]["data"]["class_id"], "/test/526")
@@ -109,7 +160,7 @@ class AssetTests(TestCase):
 
     def test_bad_grid_and_closed_session(self) -> None:
         with patch.object(panns, "_load") as load:
-            with panns.session(self.root) as model:
+            with panns.session(self.cache) as model:
                 for body in (b"", b"x", bytes(2 * STEP + 2)):
                     with self.assertRaisesRegex(ValueError, "window"):
                         model.score(body)

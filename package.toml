@@ -3,15 +3,27 @@ manifest_version = 1
 [package]
 namespace = "eupho"
 id = "audio"
-version = "0.1.0"
+version = "0.2.0"
+
+files = [
+    "launch",
+    "modules/ambient/",
+    "vendor/",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    "LICENSE",
+    "NOTICE",
+]
 
 [[modules]]
 id = "ambient"
 name = "环境音事件"
 description = "用本地 PANNs 检测录音中的声音事件，不生成转写或说话人信息。"
-version = "0.1.0"
+version = "0.2.0"
 protocol = "1.0"
-command = ["./python/bin/python3.14", "-ISB", "modules/ambient/main.py"]
+command = ["./launch", "ambient"]
+startup_timeout_ms = 600000
 
 [modules.provides]
 "eupho.processor" = ["2.0"]

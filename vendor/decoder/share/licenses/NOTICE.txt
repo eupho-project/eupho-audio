@@ -1,0 +1,1 @@
+FFmpeg: Copyright the FFmpeg developers. LGPL 2.1 or later (no GPL or nonfree components enabled). musl: Copyright its authors; see musl-COPYRIGHT. Unmodified corresponding source archives and the build script accompany these executables. Rebuild from share/source with Python 3.12+: python build_decoder.py --sources . --output /path/to/new/decoder

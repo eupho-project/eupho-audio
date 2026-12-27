@@ -2,7 +2,6 @@
 
 import asyncio
 import csv
-import hashlib
 import io
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -15,30 +14,11 @@ from typing import IO, Any
 from .cnn14 import framewise
 from .decoder import BIN, decode
 from .pcm import RATE
+from .prepare import LABELS, WEIGHTS, asset_path, models, verify
 from .processor import STEP, TICK, Model, process
 
-ASSETS = Path(__file__).resolve().parent / "models"
-WEIGHTS = "panns.pth"
-LABELS = "class_labels_indices.csv"
-FILES = {
-    WEIGHTS: (
-        327428481,
-        "dd3b4043a87d4ec13df8082c0fcfee3fb5084151808e47e060987a95eabdd142",
-    ),
-    LABELS: (14675, "cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429"),
-}
 VERSION = "panns-decisionmax-dd3b4043-cpu-fp32-ambient-v1"
 CLASSES = 527
-
-
-def verify(stream: io.BufferedReader, name: str) -> None:
-    size, digest = FILES[name]
-    if stream.seek(0, 2) != size:
-        raise ValueError(f"incorrect asset size: {name}")
-    stream.seek(0)
-    if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-        raise ValueError(f"incorrect asset digest: {name}")
-    stream.seek(0)
 
 
 def labels_from_csv(data: bytes) -> dict[str, str]:
@@ -71,12 +51,13 @@ def _load(stream: IO[bytes]) -> Callable[[bytes], Any]:
 
 
 @contextmanager
-def session(assets: Path = ASSETS) -> Generator[Model]:
+def session(assets: Path | None = None) -> Generator[Model]:
     """一份录音加载一次，窗口间只复用权重，不保留音频或检测状态。"""
-    with (assets / LABELS).open("rb") as file:
+    folder = models() if assets is None else assets
+    with asset_path(folder, LABELS).open("rb") as file:
         verify(file, LABELS)
         labels = labels_from_csv(file.read())
-    with (assets / WEIGHTS).open("rb") as file:
+    with asset_path(folder, WEIGHTS).open("rb") as file:
         verify(file, WEIGHTS)
         infer = _load(file)
 
@@ -111,7 +92,7 @@ def analyze(
     settings: Mapping[str, object],
     *,
     scratch: Path,
-    assets: Path = ASSETS,
+    assets: Path | None = None,
     bin_dir: Path = BIN,
 ) -> list[dict[str, Any]]:
     """单份录音的同步计算入口，供独立工作进程调用，不在宿主 RPC 事件循环中执行。"""
