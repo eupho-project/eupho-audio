@@ -5,7 +5,7 @@
 ## 安装和启动
 
 1. 从受信的 [Git 提交或干净源码目录安装](docs/testing.md#从-git-或本地目录安装)。安装只复制清单选中的程序和随包工具，不下载模型，也不替用户授权。
-2. 首次启用 `eupho.audio.ambient` 时，[启动器](launch)用随包 uv 准备 Python 3.14.8、Tenon SDK 和 `ambient` 依赖，再按[资源清单](modules/ambient/assets.json)获取 PANNs 权重与 527 类表。其他模块不会因此下载。需要 Linux glibc 2.28+、系统 CA、Git、Shell、GNU 基础工具、tar/gzip 和 flock，不要求预装 Python、PyTorch 或 FFmpeg。
+2. 首次启用 `eupho.audio.ambient` 时，[启动器](launch)用随包 uv 准备 Python 3.14.8、Tenon SDK 和 `ambient` 依赖，再按[资源清单](modules/ambient/assets.json)获取 PANNs 权重与 527 类表。其他模块不会因此下载。需要 Linux glibc 2.28+、系统 CA、Git、Bash 4.1+、`/proc`、GNU 基础工具、tar/gzip 和 flock，不要求预装 Python、PyTorch 或 FFmpeg。
 3. 建议启动前从已安装的包根执行[预热](docs/testing.md#模块预热)：`./launch ambient --prewarm`。只能在运行账号的 `TENON_MODULE_CACHE` 下准备；模型站点不可达时可用 `--sources` 导入已核验的本地资源。初次准备可能联网，缓存完整后可离线启动。准备失败不报告 Ready，任务期间不下载。
 
 受限解码器在包内，只读执行。缓存与程序分开，不能用 Tenon 包指纹替代缓存资源校验。手动清理或迁移缓存后需重新准备。更新程序不要求重新获取摘要未变的权重。
@@ -20,10 +20,10 @@ python3.14 -BS -m unittest -v
 
 | 位置 | 内容 |
 |---|---|
-| [包清单](package.toml) · [模块入口](modules/ambient/main.py) | `eupho.processor` 2.0 的 `describe`、`start` 与 `eupho.task_context` 3.0 回调 |
+| [包清单](package.toml) · [模块入口](modules/ambient/main.py) | `eupho.processor` 2.0 的 `describe`、`start` 与 `eupho.task_context` 4.0 回调 |
 | [推理进程](modules/ambient/worker.py) · [PANNs](modules/ambient/panns.py) · [前向计算](modules/ambient/cnn14.py) | 每次任务独立加载权重，见[真实模型验收](docs/testing.md#真实-panns-推理) |
 | [环境音处理](modules/ambient/processor.py) · [能力描述](modules/ambient/description.json) | 个人设置、逐窗事件检测、候选记录 |
-| [原件流](modules/ambient/source.py) · [解码](modules/ambient/decoder.py) | 单次接收、长度与摘要核验、AAC-LC / PCM16 WAV 转单声道 PCM |
+| [原件流](modules/ambient/source.py) · [解码](modules/ambient/decoder.py) | Tenon Pipe 单次接收、长度与摘要核验、AAC-LC / PCM16 WAV 转单声道 PCM |
 | [合成向量](tests/ambient.vectors.json) · [业务测试](tests/test_ambient.py) | 对照事件类别、时间、峰值和失败边界 |
 | [模型准备](modules/ambient/prepare.py) · [解码器重建](vendor/decoder/share/source/build_decoder.py) | 模型按摘要缓存；解码器随包交付，不在启动时编译 |
 
@@ -43,10 +43,12 @@ AudioSet 527 类各自按 10 ms 网格过滤。模型将较粗的预测做最近
 
 ## 包与身份
 
-按 [Eupho Package 模板](https://github.com/eupho-project/eupho-package-template/tree/206fdcf67de8098f6f4e7e5ea2e4279726a41fc0)组织。`eupho.audio` 0.2.0 沿用 Eupho Audio 0.1.0 的模块身份、设置和记录格式，改变的是程序来源与运行环境准备方式。后续纯 ASR 使用独立身份 `eupho.audio.asr`，单独授权、单独读原件，不做说话人识别或编号，不提供通用推理服务。
+按 [Eupho Package 模板](https://github.com/eupho-project/eupho-package-template/tree/206fdcf67de8098f6f4e7e5ea2e4279726a41fc0)组织。`eupho.audio` 0.3.0 保留模块身份、设置、记录格式和 `eupho.processor` 2.0，原件传输只支持 `eupho.task_context` 4.0 和 Tenon Pipe。后续纯 ASR 使用独立身份 `eupho.audio.asr`，单独授权、单独读原件，不做说话人识别或编号，不提供通用推理服务。
 
-Eupho Core 0.13.0 的 v1 实例只支持全新安装。安装本包后，管理员批准服务许可，用户授权录音输入范围。
+使用[支持 Pipe 的 Tenon](https://github.com/eupho-project/tenon-host/blob/96370915c357f82a95ceff36e7044dec2296bc99/docs/protocol/pipe.md) 和 Eupho Core 0.15.0。两端都须声明 `pipe = true`，无需独立 Pipe 许可。安装本包后，管理员批准服务许可，用户授权录音输入范围。
 
-模块只接受 `eupho.core.main` 的调用。确认接手后按本次设置快照处理，原件只读一次。候选逐条等待回执，最后由 Core 核验原件长度和 SHA-256 并整批发布。撤权不打断已领取任务；宿主停机或绑定丢失则取消本次工作。输入不适用走 `reject`，运行故障走 `fail`，未知终态不重发。
+模块只接受 `eupho.core.main` 的调用。确认接手后按本次设置快照处理，在任务反向绑定上创建 `receive` 管道，调用一次 `open({handle, pipe_id})`。仅在收到与任务声明相符的 `{size}` 后分块读取，校验长度与 EOF，计算 SHA-256。回执不明时关闭本地端点并尽力撤回，不重开、不降级。
+
+候选逐条等待回执，最后通过 `complete` 提交长度和摘要，由 Core 核验后整批发布。撤权不打断已领取任务；宿主停机或绑定丢失则取消本次工作。输入不适用走 `reject`，运行故障走 `fail`，未知终态不重发。
 
 [来源与再分发](NOTICE) · [Apache-2.0](LICENSE)

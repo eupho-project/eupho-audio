@@ -4,11 +4,12 @@ import asyncio
 import json
 import sys
 import tomllib
+from contextlib import suppress
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any, cast
+from typing import IO, Any, cast
 
 MODULE = Path(__file__).resolve().parent
 ROOT = MODULE.parents[1]
@@ -19,7 +20,7 @@ from modules.ambient.decoder import InvalidAudio, decode
 from modules.ambient.pcm import MAX_INPUT
 from modules.ambient.prepare import models
 from modules.ambient.processor import Settings
-from modules.ambient.source import STALLED, receive_source
+from modules.ambient.source import receive_source
 from modules.ambient.worker import infer
 
 type Frame = dict[str, Any]
@@ -65,7 +66,7 @@ class Processor:
         self.finishing = False
 
     def binding(self) -> str | None:
-        return self.link.select("eupho.task_context", CORE, "3.0")
+        return self.link.select("eupho.task_context", CORE, "4.0")
 
     async def invoke(self, _: int, params: Frame) -> Frame:
         args = _object(params.get("arguments"))
@@ -148,6 +149,29 @@ class Processor:
                 raise ValueError("invalid receipt")
             return result
 
+        async def receive(size: int, raw: IO[bytes]) -> str:
+            if binding != self.binding():
+                raise Interrupted
+            pipe = await self.link.create_pipe(binding, "receive")
+            accepted = False
+            try:
+                with pipe:
+                    reply = await call("open", {"pipe_id": pipe.pipe_id})
+                    if (
+                        set(reply) != {"size"}
+                        or type(reply["size"]) is not int
+                        or reply["size"] != size
+                    ):
+                        raise ValueError("invalid open receipt")
+                    accepted = True
+                    return await receive_source(pipe, size, raw)
+            finally:
+                if not accepted:
+                    # 回执丢失时对端可能已接受；撤回失败不能覆盖原始异常或取消。
+                    with suppress(Exception):
+                        async with asyncio.timeout(1):
+                            await self.link.cancel_pipe(pipe.pipe_id)
+
         async def run() -> Frame:
             source = args["input"]
             size = source["file_size_bytes"]
@@ -164,9 +188,7 @@ class Processor:
                 raise InvalidAudio
             scratch = Path(self.link.resources["runtime"])
             with TemporaryFile(dir=scratch) as raw, TemporaryFile(dir=scratch) as pcm:
-                channel = await call("open", {})
-                async with asyncio.timeout(STALLED) as deadline:
-                    digest = await receive_source(channel, size, raw, deadline)
+                digest = await receive(size, raw)
                 frames = await decode(raw, source["media_type"], size, pcm, end - start)
                 records = await infer(pcm, frames, start, args["settings"], scratch)
             for record in records:

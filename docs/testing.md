@@ -4,24 +4,31 @@
 
 ## 离线测试
 
-在 Linux 非 root 账号、可执行的 `/var/tmp` 下，从仓库根运行。单测使用 Python 3.14.8 标准库、GNU 工具和 binutils，不导入 PyTorch，不下载模型。系统 FFmpeg 仅用于生成合成 AAC 输入，不参与模块解码。
+在 Linux 非 root 账号、可执行的 `/var/tmp` 下，从仓库根运行。单测使用 Python 3.14.8 标准库、Bash 4.1+、`/proc`、GNU 工具和 binutils，不导入 PyTorch，不下载模型。系统 FFmpeg 仅用于生成合成 AAC 输入，不参与模块解码。
 
 ```sh
 uv lock --check --offline
 uvx ruff@0.17.7 check .
 uvx ruff@0.17.7 format --check .
 uvx pyright@1.1.414 --pythonpath "$(command -v python3.14)"
+bash -n launch
 python3.14 -BS -m unittest -v
 python3.14 -BS -m tests.audio --decoder-bin "$PWD/vendor/decoder/$(uname -m)" --encoder "$(command -v ffmpeg)"
 ```
 
 - [交付测试](../tests/test_delivery.py)核对启动器、两种架构的可执行文件、uv 归档和解码器源码摘要。[模型资源测试](../tests/test_panns.py)用小文件验证按摘要复用、更新失败保留旧版本、下载中断、损坏与本地导入。
-- [原件流](../tests/test_source.py)和[解码](../tests/test_decoder.py)测试单次连接、时长容差、尾部裁剪、只读输入、超时与取消回收。[合成录音回归](../tests/audio.py)还验证多音轨拒绝、20 ms 时间断点、199/200 ms 尾窗和 30 分钟全覆盖。`--quick` 跳过长录音。
-- [事件检测](../tests/test_ambient.py)将[向量](../tests/ambient.vectors.json)中的 `runs` 展开为 10 ms 分数并对照 `expected_ms`。另验后窗失败和 4096 条 / 8 MiB 限额。[任务测试](../tests/test_module.py)覆盖调用方、个人设置、连续派单、换绑和未知回执。
+- [原件流](../tests/test_source.py)和[解码](../tests/test_decoder.py)测试分块接收、长度、EOF、摘要、时长容差、尾部裁剪、只读输入、超时与取消回收。[合成录音回归](../tests/audio.py)还验证多音轨拒绝、20 ms 时间断点、199/200 ms 尾窗和 30 分钟全覆盖。`--quick` 跳过长录音。
+- [事件检测](../tests/test_ambient.py)将[向量](../tests/ambient.vectors.json)中的 `runs` 展开为 10 ms 分数并对照 `expected_ms`。另验后窗失败和 4096 条 / 8 MiB 限额。[任务测试](../tests/test_module.py)覆盖调用方、个人设置、任务反向绑定创建 `receive` 管道、严格 `open` 回执、撤回、连续派单、换绑和未知回执。
+
+CI 另用与 [SDK 锁](../pyproject.toml) 相同的 Tenon 修订运行[真实 Pipe 读写回归](../tests/pipe.py)。本机已有对应源码时可离线运行，验证超过管道容量的 2 MiB 合成字节、背压、EOF 和摘要；不验证宿主交付或 Core 的授权逻辑。
+
+```sh
+PYTHONPATH="${TENON_SRC:?Tenon 源码根}/sdk/python" python3.14 -BS -m tests.pipe
+```
 
 ## 从 Git 或本地目录安装
 
-配套基线：[Tenon](https://github.com/eupho-project/tenon-host/tree/8fb1d2f17869e613205c12a8c707b6475344ebfb) 和 [Eupho Core 0.13.0](https://github.com/eupho-project/eupho-server/tree/abe60cc1fad7d1c91c96e212fc49dddd3ba83edc)。以下只用于新建的隔离测试根，不对正在运行的实例执行管理命令。先准备受信 `TENON` 二进制和含本改造的 Git 来源。未合入的改动不能通过远端 `dev` 验证；可以用本机仓库绝对路径和已提交的完整修订。
+配套基线：[Tenon](https://github.com/eupho-project/tenon-host/tree/96370915c357f82a95ceff36e7044dec2296bc99) 和 Eupho Core 0.15.0（`eupho.task_context` 4.0）。先更新宿主，再安装声明 `pipe = true` 的双方；不能与只提供旧任务上下文的 Core 混用。以下只用于新建的隔离测试根，不对正在运行的实例执行管理命令。先准备受信 `TENON` 二进制和含本改造的 Git 来源。未合入的改动不能通过远端 `dev` 验证；可以用本机仓库绝对路径和已提交的完整修订。
 
 ```sh
 set -eu
@@ -38,7 +45,7 @@ ROOT="$WORK/runtime"
 "$TENON" --root "$ROOT" status
 ```
 
-安装时不执行模块。只有实际启动或显式预热 `ambient` 才准备环境音依赖。`--ref` 固定完整提交时不会自动跟随分支。Eupho Core 0.13.0 使用全新 v1 实例；不得对旧实例原地升级或自动继承授权。仅将同名 `eupho.audio` 目录包换到 Git 来源时，使用显式 `upgrade --git`，不是直接 `--tracked`；变更须先停宿主、核查存储兼容性、备份、独立复核新来源及指纹，并同步实例的来源审批策略。详见 [Tenon 交付与升级](https://github.com/eupho-project/tenon-host/blob/8fb1d2f17869e613205c12a8c707b6475344ebfb/docs/developer/delivery.md)。
+安装时不执行模块。只有实际启动或显式预热 `ambient` 才准备环境音依赖。`--ref` 固定完整提交时不会自动跟随分支。本指南只使用全新隔离实例，不涉及 Core 数据迁移或授权继承。仅将同名 `eupho.audio` 目录包换到 Git 来源时，使用显式 `upgrade --git`，不是直接 `--tracked`；变更须先停宿主、核查存储兼容性、备份、独立复核新来源及指纹，并同步实例的来源审批策略。详见 [Tenon 交付与升级](https://github.com/eupho-project/tenon-host/blob/96370915c357f82a95ceff36e7044dec2296bc99/docs/developer/delivery.md)。
 
 ## 模块预热
 
@@ -75,7 +82,7 @@ PKG=$1
 
 ## 官方 Core 验收
 
-按[官方指南](https://github.com/eupho-project/eupho-server/blob/abe60cc1fad7d1c91c96e212fc49dddd3ba83edc/docs/developer/testing.md)准备受信 Core 源码、Tenon 及 Docker。`eupho_check` 接受本地目录，不是 Git 来源管理器。指定与待验提交相同的干净源码树，使用它自己的检查指纹。动态检查会新建临时运行根，不复用上面的预热环境，目标模块可能重新下载依赖与模型。`--timeout` 是任务等待时间，不延长冷启动期限。
+按[官方指南](https://github.com/eupho-project/eupho-server/blob/dev/docs/developer/testing.md)准备受信 Core 源码、Tenon 和私有 PostgreSQL 的运行依赖。指南链接指向开发分支，不是版本锁；请核对本地 Core 0.15.0 的配套指南与实际修订。`eupho_check` 接受本地目录，不是 Git 来源管理器。指定与待验提交相同的干净源码树，使用它自己的检查指纹。动态检查会新建临时运行根，不复用上面的预热环境，目标模块可能重新下载依赖与模型。`--timeout` 是任务等待时间，不延长冷启动期限。
 
 ```sh
 SRC=$PWD

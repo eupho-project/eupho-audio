@@ -4,6 +4,7 @@ import hashlib
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import tarfile
 import tomllib
@@ -164,6 +165,7 @@ class DeliveryTests(TestCase):
             uv.write_text("""#!/bin/sh
 set -eu
 if read -r line; then exit 4; fi
+[ ! -S "/proc/self/fd/$TEST_FD" ] || exit 12
 case " $* " in *' --group ambient '*) ;; *) exit 5 ;; esac
 case " $* " in *' --offline '*) ;; *) exit 6 ;; esac
 echo 'sync diagnostic'
@@ -178,17 +180,26 @@ set -eu
 case "$2" in
   modules/ambient/prepare.py)
     if read -r line; then exit 7; fi
+    [ ! -S "/proc/self/fd/$TEST_FD" ] || exit 13
     echo 'prepare diagnostic' ;;
-  modules/ambient/main.py) read -r line; printf '%s\\n' "$line" ;;
+  modules/ambient/main.py)
+    [ -S "/proc/self/fd/$TEST_FD" ] || exit 14
+    read -r line; printf '%s\\n' "$line" ;;
   *) exit 8 ;;
 esac
 """)
             python.chmod(0o700)
+            # 模拟 Tenon 继承的交付通道；不使用公网或本地监听地址。
+            host, channel = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            self.addCleanup(host.close)
+            self.addCleanup(channel.close)
+            fd = channel.fileno()
             for args in (["--prewarm"], []):
                 res = subprocess.run(
                     ["./launch", "ambient", *args],
                     cwd=root,
-                    env={"TENON_MODULE_CACHE": str(cache)},
+                    env={"TENON_MODULE_CACHE": str(cache), "TEST_FD": str(fd)},
+                    pass_fds=(fd,),
                     input=b"initialize\n",
                     capture_output=True,
                     timeout=5,
