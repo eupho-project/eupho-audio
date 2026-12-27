@@ -150,6 +150,8 @@ class DeliveryTests(TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / "package"
             cache = Path(tmp) / "private cache"
+            # mkdir(parents=True) 的 mode 不适用于中间目录；像 Tenon 一样显式创建缓存根。
+            cache.mkdir(mode=0o700)
             uv_name = f"uv-0.13.6-{platform.machine()}"
             for path in (root / "vendor/uv", cache / "venv/bin"):
                 path.mkdir(parents=True, mode=0o700)
