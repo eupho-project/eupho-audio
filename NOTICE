@@ -37,3 +37,10 @@ Weights and AudioSet annotations: https://creativecommons.org/licenses/by/4.0/
 AudioSet ontology: https://github.com/audioset/ontology (CC BY-SA 4.0).
 When distributing a runtime, check the terms and retain attribution and
 licenses for the model, class labels, and all bundled libraries.
+
+
+The optional ASR processor uses OpenMOSS-Team/MOSS-Transcribe-Diarize 0.9B
+(https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize/tree/e8681d68e7042738ffca8ac8212bc8fcb1131ab8).
+The upstream model and its custom Python files are not distributed here.
+Review their license and implementation before preparing the ASR cache.
+The Ascend driver and CANN are provided by the deployment environment.

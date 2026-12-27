@@ -3,11 +3,13 @@ manifest_version = 1
 [package]
 namespace = "eupho"
 id = "audio"
-version = "0.3.0"
+version = "0.4.0"
 
 files = [
     "launch",
     "modules/ambient/",
+    "modules/common/",
+    "modules/asr/",
     "vendor/",
     "pyproject.toml",
     "uv.lock",
@@ -20,10 +22,28 @@ files = [
 id = "ambient"
 name = "环境音事件"
 description = "用本地 PANNs 检测录音中的声音事件，不生成转写或说话人信息。"
-version = "0.3.0"
+version = "0.4.0"
 protocol = "1.0"
 pipe = true
 command = ["./launch", "ambient"]
+startup_timeout_ms = 600000
+
+[modules.provides]
+"eupho.processor" = ["2.0"]
+
+[[modules.requires]]
+service = "eupho.task_context"
+version = "4.0"
+optional = false
+
+[[modules]]
+id = "asr"
+name = "语音转写"
+description = "用本机昇腾 NPU 转写多语言录音，保留片段时间，不输出说话人。"
+version = "0.1.0"
+protocol = "1.0"
+pipe = true
+command = ["./launch", "asr"]
 startup_timeout_ms = 600000
 
 [modules.provides]

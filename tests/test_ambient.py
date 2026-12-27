@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 from unittest import TestCase
 
-from modules.ambient.pcm import MAX_SECONDS, RATE
 from modules.ambient.processor import STEP, Model, Settings, process
+from modules.common.pcm import MAX_SECONDS, RATE
 
 type Frame = dict[str, Any]
 TESTS = Path(__file__).parent

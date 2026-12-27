@@ -12,8 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from modules.ambient.decoder import BIN
 from modules.ambient.prepare import FILES, LABELS, WEIGHTS
+from modules.common.decoder import BIN
 from tools.build_decoder import SOURCES, verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +34,8 @@ class DeliveryTests(TestCase):
             {
                 "launch",
                 "modules/ambient/",
+                "modules/asr/",
+                "modules/common/",
                 "vendor/",
                 "pyproject.toml",
                 "uv.lock",
@@ -44,9 +46,11 @@ class DeliveryTests(TestCase):
         )
         for item in selected:
             self.assertTrue((ROOT / item).exists(), item)
-        (module,) = manifest["modules"]
-        self.assertEqual(module["command"], ["./launch", "ambient"])
-        self.assertTrue(1000 <= module["startup_timeout_ms"] <= 600000)
+        self.assertEqual({m["id"] for m in manifest["modules"]}, {"ambient", "asr"})
+        for module in manifest["modules"]:
+            self.assertEqual(module["command"], ["./launch", module["id"]])
+            self.assertTrue(module["pipe"])
+            self.assertTrue(1000 <= module["startup_timeout_ms"] <= 600000)
         self.assertEqual(set(FILES), {WEIGHTS, LABELS})
         self.assertTrue(
             all(asset["url"].startswith("https://") for asset in FILES.values())
@@ -73,6 +77,20 @@ class DeliveryTests(TestCase):
                 ]
                 self.assertIn("/whl/cpu/", wheel["url"])
                 self.assertRegex(wheel["hash"], r"^sha256:[0-9a-f]{64}$")
+
+    def test_npu_project_is_not_installed_for_ambient(self) -> None:
+        path = ROOT / "modules/asr/npu"
+        manifest = tomllib.loads((path / "pyproject.toml").read_text())
+        self.assertEqual(manifest["project"]["requires-python"], ">=3.12,<3.13")
+        lock = tomllib.loads((path / "uv.lock").read_text())
+        pins = {p["name"]: p["version"] for p in lock["package"]}
+        self.assertEqual(pins["torch"], pins["torch-npu"])
+        self.assertIn("transformers", pins)
+        self.assertNotIn("torchaudio", pins)
+        control = tomllib.loads((ROOT / "uv.lock").read_text())
+        self.assertFalse(
+            any(p["name"] in {"torch-npu", "transformers"} for p in control["package"])
+        )
 
     def test_uv_archives_and_executables(self) -> None:
         folder = VENDOR / "uv"
@@ -126,7 +144,8 @@ class DeliveryTests(TestCase):
         with TemporaryDirectory() as tmp:
             cache = Path(tmp)
             for folder, args in (
-                (tmp, ["asr"]),
+                (tmp, ["unknown"]),
+                (tmp, ["asr", "--unknown"]),
                 (tmp, ["ambient", "--unknown"]),
                 (tmp, ["ambient", "--sources", tmp]),
                 ("relative", ["ambient"]),

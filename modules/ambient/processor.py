@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import IO, Any
 
-from .pcm import MAX_SECONDS, RATE, duration, instant
+from modules.common.pcm import MAX_SECONDS, RATE, duration, instant
 
 STEP = 30 * RATE
 TICK = RATE // 100  # 每个分数覆盖 10 ms，最后一个可能不足 10 ms。

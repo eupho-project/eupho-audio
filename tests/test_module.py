@@ -4,15 +4,18 @@ import asyncio
 import hashlib
 import os
 import tomllib
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from modules.ambient import main, worker
-from modules.ambient.decoder import InvalidAudio
-from modules.ambient.pcm import MAX_INPUT, RATE
+from modules.ambient import main as ambient
+from modules.ambient import worker
+from modules.common import main
+from modules.common.decoder import InvalidAudio
+from modules.common.pcm import MAX_INPUT, RATE
 
 SETTINGS = {"threshold": 0.5, "minimum_duration_ms": 200, "category_filter": "all"}
 INPUT: main.Frame = {
@@ -38,6 +41,7 @@ class Peer:
     def __init__(self, scratch: Path) -> None:
         self.resources = {"runtime": str(scratch)}
         self.binding = "binding-1"
+        self.handle = "test-task"
         self.changed = asyncio.Event()
         self.calls: list[tuple[str, main.Frame]] = []
         self.bad_ack = ""
@@ -57,7 +61,7 @@ class Peer:
         return None
 
     async def call(self, binding: str, method: str, args: main.Frame) -> main.Frame:
-        if binding != "binding-1" or args["handle"] != "test-task":
+        if binding != self.binding or args["handle"] != self.handle:
             raise AssertionError("transferred handle")
         self.calls.append((method, args))
         if method == self.bad_ack:
@@ -71,14 +75,14 @@ class ModuleTests(IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.scratch = Path(self.enterContext(TemporaryDirectory(dir="/var/tmp")))
         self.peer = Peer(self.scratch)
-        self.module = main.Processor(self.peer)
+        self.module = ambient.Processor(self.peer)
         self.addAsyncCleanup(self.module.close)
         self.digest = hashlib.sha256(b"0123456789").hexdigest()
         self.decode = self.enterContext(
             patch.object(main, "decode", AsyncMock(return_value=2 * RATE))
         )
         self.model = self.enterContext(
-            patch.object(main, "infer", AsyncMock(return_value=[]))
+            patch.object(ambient, "infer", AsyncMock(return_value=[]))
         )
 
     async def execute(self, args: main.Frame = START) -> list[str]:
@@ -93,7 +97,9 @@ class ModuleTests(IsolatedAsyncioTestCase):
 
     async def test_description_and_admission(self) -> None:
         describe = REQUEST | {"method": "describe", "arguments": {}}
-        self.assertEqual(await self.module.invoke(1, describe), main.DESCRIPTION)
+        description = await self.module.invoke(1, describe)
+        self.assertIn("settings", description)
+        self.assertEqual(description, self.module.description)
         for invalid in (
             REQUEST | {"caller": {"module": "other", "instance": "r2"}},
             REQUEST | {"version": "1.0"},
@@ -312,20 +318,19 @@ class ModuleTests(IsolatedAsyncioTestCase):
 
     def test_manifest(self) -> None:
         doc = tomllib.loads((main.ROOT / "package.toml").read_text())
-        (module,) = doc["modules"]
-        self.assertEqual(
-            (doc["package"]["namespace"], doc["package"]["id"], module["id"]),
-            ("eupho", "audio", "ambient"),
-        )
-        self.assertEqual(doc["package"]["version"], "0.3.0")
-        self.assertEqual(module["version"], doc["package"]["version"])
-        self.assertIs(module["pipe"], True)
-        self.assertEqual(module["provides"], {"eupho.processor": ["2.0"]})
-        self.assertEqual(
-            module["requires"],
-            [{"service": "eupho.task_context", "version": "4.0", "optional": False}],
-        )
-        self.assertEqual(module["command"], ["./launch", "ambient"])
+        package = doc["package"]
+        self.assertEqual((package["namespace"], package["id"]), ("eupho", "audio"))
+        self.assertEqual(package["version"], "0.4.0")
+        versions = {"ambient": "0.4.0", "asr": "0.1.0"}
+        self.assertCountEqual([m["id"] for m in doc["modules"]], versions.keys())
+        context = {"service": "eupho.task_context", "version": "4.0", "optional": False}
+        for module in doc["modules"]:
+            name = module["id"]
+            self.assertEqual(module["version"], versions[name])
+            self.assertIs(module["pipe"], True)
+            self.assertEqual(module["provides"], {"eupho.processor": ["2.0"]})
+            self.assertEqual(module["requires"], [context])
+            self.assertEqual(module["command"], ["./launch", name])
         self.assertTrue(os.access(main.ROOT / "launch", os.X_OK))
 
     async def test_cancel_reaps_inference_process(self) -> None:
@@ -342,7 +347,7 @@ class ModuleTests(IsolatedAsyncioTestCase):
                 worker.infer(
                     pcm,
                     RATE,
-                    main.datetime.fromisoformat(INPUT["started_at"]),
+                    datetime.fromisoformat(INPUT["started_at"]),
                     SETTINGS,
                     self.scratch,
                 )

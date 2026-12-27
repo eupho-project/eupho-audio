@@ -1,0 +1,24 @@
+{
+  "inputs": [
+    {"type": "audio", "unformatted": true, "media_types": ["audio/mp4", "audio/wav"]}
+  ],
+  "outputs": [
+    {"type": "speech", "format": "eupho_audio.speech.v1", "evidence": "inferred"}
+  ],
+  "formats": [
+    {
+      "name": "eupho_audio.speech.v1",
+      "template": "{text}",
+      "definition": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "speaker", "model_version"],
+        "properties": {
+          "text": {"type": "string", "minLength": 1, "maxLength": 16384},
+          "speaker": {"type": "object", "description": "保留字段，本版始终为空对象。"},
+          "model_version": {"type": "string", "minLength": 1, "maxLength": 128}
+        }
+      }
+    }
+  ]
+}

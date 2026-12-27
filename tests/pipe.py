@@ -6,7 +6,7 @@ import io
 import os
 from importlib import import_module
 
-from modules.ambient.source import receive_source
+from modules.common.source import receive_source
 
 
 async def verify() -> None:

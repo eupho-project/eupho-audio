@@ -1,4 +1,4 @@
-name: Ambient audio
+name: Eupho Audio
 
 on:
   push:
@@ -29,6 +29,11 @@ jobs:
         run: |
           uv python install 3.14.8
           uv lock --check --offline
+          if [ "$(uname -m)" = aarch64 ]; then
+            uv python install 3.12.13
+            uv lock --project modules/asr/npu --check --offline --python 3.12.13
+            "$(uv python find 3.12.13)" -BS -c 'from modules.asr import worker'
+          fi
           uvx ruff@0.17.7 check .
           uvx ruff@0.17.7 format --check .
           uvx pyright@1.1.414 --pythonpath "$(uv python find 3.14.8)"

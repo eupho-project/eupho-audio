@@ -13,9 +13,9 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
 from unittest import IsolatedAsyncioTestCase, TestCase
 
-from modules.ambient import child
-from modules.ambient.decoder import InvalidAudio, decode
-from modules.ambient.pcm import MAX_INPUT, RATE, duration
+from modules.common import child
+from modules.common.decoder import InvalidAudio, decode
+from modules.common.pcm import MAX_INPUT, RATE, duration
 from tests.audio import tone
 
 

@@ -1,12 +1,17 @@
 # Eupho Audio · 声音处理器
 
-`eupho.audio.ambient` 是一个 Tenon 处理器。Eupho Core 交付一份已授权的录音，模块在本地完成受限解码和 PANNs CPU 推理，返回零到多条环境音事件。以 Tenon 原生 Git 快照或目录交付，无需先装配成品。目标为 Linux ARM64；也提供 Linux x86_64 工具用于开发验证。
+`eupho.audio` 通过 Tenon 原生 Git 快照或源码目录交付。安装一个包，分别启用和授权两个处理器。两者独立从 Core 领取原件，不互相调用或共享用户数据。
+
+| 模块 | 输出 | 推理生命周期 |
+|---|---|---|
+| `eupho.audio.ambient` | [环境音事件](modules/ambient/description.json) | PANNs，CPU，每份录音启动一个子进程 |
+| `eupho.audio.asr` | [带起止时间的语音记录](modules/asr/description.json) | OpenMOSS 0.9B，ARM64 昇腾 NPU，单个常驻子进程 |
 
 ## 安装和启动
 
 1. 从受信的 [Git 提交或干净源码目录安装](docs/testing.md#从-git-或本地目录安装)。安装只复制清单选中的程序和随包工具，不下载模型，也不替用户授权。
-2. 首次启用 `eupho.audio.ambient` 时，[启动器](launch)用随包 uv 准备 Python 3.14.8、Tenon SDK 和 `ambient` 依赖，再按[资源清单](modules/ambient/assets.json)获取 PANNs 权重与 527 类表。其他模块不会因此下载。需要 Linux glibc 2.28+、系统 CA、Git、Bash 4.1+、`/proc`、GNU 基础工具、tar/gzip 和 flock，不要求预装 Python、PyTorch 或 FFmpeg。
-3. 建议启动前从已安装的包根执行[预热](docs/testing.md#模块预热)：`./launch ambient --prewarm`。只能在运行账号的 `TENON_MODULE_CACHE` 下准备；模型站点不可达时可用 `--sources` 导入已核验的本地资源。初次准备可能联网，缓存完整后可离线启动。准备失败不报告 Ready，任务期间不下载。
+2. [启动器](launch)用随包 uv 分别准备 Python 3.14.8 控制进程和各自所需资源。只启用环境音不会安装 ASR 模型或 NPU 依赖，反之亦然。需要 Linux glibc 2.28+、系统 CA、Git、Bash 4.1+、`/proc`、GNU 基础工具、tar/gzip 和 flock，不要求预装 Python、PyTorch 或 FFmpeg。ASR 另外需要昇腾环境。
+3. 建议启动前从已安装的包根执行[预热](docs/testing.md#模块预热)：`./launch ambient --prewarm` 或 `./launch asr --prewarm`。只能在运行账号的 `TENON_MODULE_CACHE` 下准备；模型站点不可达时可用 `--sources` 导入已核验的本地资源。初次准备可能联网，缓存完整后可离线启动。准备失败不报告 Ready，任务期间不下载。
 
 受限解码器在包内，只读执行。缓存与程序分开，不能用 Tenon 包指纹替代缓存资源校验。手动清理或迁移缓存后需重新准备。更新程序不要求重新获取摘要未变的权重。
 
@@ -20,10 +25,10 @@ python3.14 -BS -m unittest -v
 
 | 位置 | 内容 |
 |---|---|
-| [包清单](package.toml) · [模块入口](modules/ambient/main.py) | `eupho.processor` 2.0 的 `describe`、`start` 与 `eupho.task_context` 4.0 回调 |
+| [包清单](package.toml) · [公共任务协议](modules/common/main.py) | `eupho.processor` 2.0 的 `describe`、`start` 与 `eupho.task_context` 4.0 回调 |
 | [推理进程](modules/ambient/worker.py) · [PANNs](modules/ambient/panns.py) · [前向计算](modules/ambient/cnn14.py) | 每次任务独立加载权重，见[真实模型验收](docs/testing.md#真实-panns-推理) |
 | [环境音处理](modules/ambient/processor.py) · [能力描述](modules/ambient/description.json) | 个人设置、逐窗事件检测、候选记录 |
-| [原件流](modules/ambient/source.py) · [解码](modules/ambient/decoder.py) | Tenon Pipe 单次接收、长度与摘要核验、AAC-LC / PCM16 WAV 转单声道 PCM |
+| [原件流](modules/common/source.py) · [解码](modules/common/decoder.py) | Tenon Pipe 单次接收、长度与摘要核验、AAC-LC / PCM16 WAV 转单声道 PCM |
 | [合成向量](tests/ambient.vectors.json) · [业务测试](tests/test_ambient.py) | 对照事件类别、时间、峰值和失败边界 |
 | [模型准备](modules/ambient/prepare.py) · [解码器重建](vendor/decoder/share/source/build_decoder.py) | 模型按摘要缓存；解码器随包交付，不在启动时编译 |
 
@@ -33,7 +38,17 @@ python3.14 -BS -m unittest -v
 
 去除已核实的 AAC 编码填充后，录音时长与原件声明时长相差 **不超过 100 ms** 时取较短者：多出的尾部在分窗前裁掉，缺少的部分不补零。超过容差、时间轴中断或解码不完整均拒绝。容差是模块内部常量，不是用户设置。
 
-## 一条事件如何产生
+## 语音转写
+
+`asr` 只在 Linux aarch64 上运行，管理员准备驱动、`/usr/local/Ascend/cann`、一个可见且有足够余量的昇腾设备。配套验证环境为 910B3 和 CANN 9.0.0。没有 CPU 回退。推理使用[独立 Python 3.12 环境](modules/asr/npu/pyproject.toml)，不混用控制进程的解释器或环境音的 CPU 依赖。
+
+[模块启动](modules/asr/main.py)后，[常驻进程](modules/asr/worker.py)以 BF16 加载[固定的 OpenMOSS 模型](modules/asr/moss.py)，加载成功才就绪。每次处理一份原件，按窗传送 PCM，不传任务句柄、账号或原件路径。跨任务只复用模型，不拼接前文；换绑或取消在途推理时丢弃子进程，后续任务重新准备。无外部推理端口。
+
+[断句和时间映射](modules/asr/processor.py)按原语言转写，保留口语、重复及短答，不做润色或翻译。模型以带时间戳的语段返回文字；解析时丢弃所有说话人标签，不提取声纹、不匹配身份。每条 `speech` 记录使用 `eupho_audio.speech.v1`，数据为 `text`、预留的空对象 `speaker`、`model_version`。无个人设置。处理器只接受 `handle`、`input`，包括空对象在内的 `settings` 均不接受。
+
+模型推理窗口最多 30 秒，尽量从低能量处切开，不漏读或重复采样。优先逐句记录；同一时间段内的多句话按实际停顿尝试细分，证据不足时保留原段，不按字数猜测时间。长句可能在窗边界断开，不跨原件合并。完整空段不产生记录，截断或无效时间戳只允许从已有 PCM 有限缩窗重算；仍不完整则整批失败。模型可能漏字或在噪声中产生错误文本，结果不是逐字真值。
+
+## 一条环境音事件如何产生
 
 每份录音只加载一次 `Cnn14_DecisionLevelMax`，任务结束释放权重引用。按 16 kHz 采样位置每 30 秒切一窗，窗内重采样至 32 kHz，使用 CPU FP32 推理。不足 320 ms 的尾窗只在模型内部补足计算长度，不延长事件。
 
@@ -43,11 +58,11 @@ AudioSet 527 类各自按 10 ms 网格过滤。模型将较粗的预测做最近
 
 ## 包与身份
 
-按 [Eupho Package 模板](https://github.com/eupho-project/eupho-package-template/tree/206fdcf67de8098f6f4e7e5ea2e4279726a41fc0)组织。`eupho.audio` 0.3.0 保留模块身份、设置、记录格式和 `eupho.processor` 2.0，原件传输只支持 `eupho.task_context` 4.0 和 Tenon Pipe。后续纯 ASR 使用独立身份 `eupho.audio.asr`，单独授权、单独读原件，不做说话人识别或编号，不提供通用推理服务。
+按 [Eupho Package 模板](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)组织。`eupho.audio` 0.4.0 保留原环境音模块身份、设置、记录格式和 `eupho.processor` 2.0，原件传输只支持 `eupho.task_context` 4.0 和 Tenon Pipe。升级后新模块需单独启用并批准服务许可，用户另行授权录音输入，不补扫历史。
 
 使用[支持 Pipe 的 Tenon](https://github.com/eupho-project/tenon-host/blob/96370915c357f82a95ceff36e7044dec2296bc99/docs/protocol/pipe.md) 和 Eupho Core 0.15.0。两端都须声明 `pipe = true`，无需独立 Pipe 许可。安装本包后，管理员批准服务许可，用户授权录音输入范围。
 
-模块只接受 `eupho.core.main` 的调用。确认接手后按本次设置快照处理，在任务反向绑定上创建 `receive` 管道，调用一次 `open({handle, pipe_id})`。仅在收到与任务声明相符的 `{size}` 后分块读取，校验长度与 EOF，计算 SHA-256。回执不明时关闭本地端点并尽力撤回，不重开、不降级。
+模块只接受 `eupho.core.main` 的调用。环境音使用领取时的设置快照。确认接手后，在任务反向绑定上创建 `receive` 管道，调用一次 `open({handle, pipe_id})`。仅在收到与任务声明相符的 `{size}` 后分块读取，校验长度与 EOF，计算 SHA-256。回执不明时关闭本地端点并尽力撤回，不重开、不降级。
 
 候选逐条等待回执，最后通过 `complete` 提交长度和摘要，由 Core 核验后整批发布。撤权不打断已领取任务；宿主停机或绑定丢失则取消本次工作。输入不适用走 `reject`，运行故障走 `fail`，未知终态不重发。
 
