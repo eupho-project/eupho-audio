@@ -3,9 +3,11 @@
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import IO, Any
 
+from modules.asr.quality import Reason, WindowError, check_text
 from modules.common.pcm import MAX_SECONDS, RATE, duration, instant
 
 MODEL = "moss-transcribe-diarize-e8681d68-bf16-asr-v1"
@@ -21,8 +23,33 @@ _TURN = re.compile(
 _END = re.compile(r"""(?:[。！？!?]+|(?<!\d)\.(?=\s|$)|\n+)[”’」』"']*""")
 
 
-class Incomplete(Exception):
-    """A generation or timestamp boundary is incomplete, never a successful prefix."""
+@dataclass(frozen=True)
+class Window:
+    """Half-open interval on the original PCM clock. No text or account data."""
+
+    start_frame: int
+    end_frame: int
+    count: int
+    failure: Reason | None = None
+
+    @property
+    def status(self) -> str:
+        if self.failure is not None:
+            return "failed"
+        return "success" if self.count else "empty"
+
+
+@dataclass
+class Transcript:
+    records: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    windows: list[Window] = field(default_factory=list[Window])
+
+    def for_core(self) -> list[dict[str, Any]]:
+        # eupho-server#166: v4 accepts only the input receipt at complete.
+        # An empty *successful* window is coverage, not a model failure.
+        if not any(window.failure is None for window in self.windows):
+            raise RuntimeError("all ASR windows failed")
+        return self.records
 
 
 def _levels(pcm: bytes) -> list[int]:
@@ -90,61 +117,63 @@ def parse(raw: str, pcm: bytes) -> list[tuple[int, int, str]]:
     frames = len(pcm) // 2
     rows: list[tuple[int, int, str]] = []
     pos = 0
+    turns = 0
+    empty_run = 0
+    seen: dict[tuple[int, int], int] = {}
+    parts: list[str] = []
     while pos < len(text):
         match = _TURN.match(text, pos)
-        if not match or len(rows) >= 1024:
-            raise Incomplete
+        if not match or turns >= 1024:
+            raise WindowError(Reason.OUTPUT)
         start, words, end = match.group(1, 2, 3)
         words = words.strip()
         first, last = round(float(start) * RATE), round(float(end) * RATE)
         # MOSS uses decimal seconds. Allow at most one 10 ms tick of rounding at EOF.
         if not 0 <= first < min(last, frames) or last > frames + HOP:
-            raise Incomplete
+            raise WindowError(Reason.TIMESTAMP)
         if (
             len(words) > 16384
             or "\0" in words
             or re.search(r"\[S\d+\]", words)
             or re.search(_TIME + r"\s*" + _TIME, words)
         ):
-            raise Incomplete
-        # MOSS can emit a complete timestamp pair with no lexical content.
-        # Validate both bounds but never invent a record for such a span.
+            raise WindowError(Reason.OUTPUT)
+        turns += 1
+        last = min(last, frames)
+        interval = (first, last)
+        seen[interval] = seen.get(interval, 0) + 1
+        empty_run = 0 if words else empty_run + 1
+        if empty_run >= 12 or seen[interval] >= 4:
+            raise WindowError(Reason.STRUCTURE_LOOP)
         if words:
-            rows.extend(_sentences(first, min(last, frames), words, pcm))
+            parts.append(words)
+            rows.extend(_sentences(first, last, words, pcm))
         pos = match.end()
+    check_text(parts)
     return sorted(rows, key=lambda row: row[0])
 
 
 type Recognize = Callable[[bytes], Awaitable[str]]
 
 
-async def _transcribe(
-    block: bytes, recognize: Recognize, depth: int = 0
-) -> list[tuple[int, int, str]]:
-    if not block.strip(b"\0"):
-        return []
-    try:
-        return parse(await recognize(block), block)
-    except Incomplete:
-        # 仅从已有 PCM 缩窗重新计算；绝不重开原件或忽略失败区间。
-        if depth >= 3 or len(block) < 4 * RATE:
-            raise
-        middle = len(block) // 4
-        left = await _transcribe(block[: 2 * middle], recognize, depth + 1)
-        right = await _transcribe(block[2 * middle :], recognize, depth + 1)
-        return left + [(a + middle, b + middle, s) for a, b, s in right]
-
-
 async def process(
     pcm: IO[bytes], frames: int, start: datetime, recognize: Recognize
-) -> list[dict[str, Any]]:
+) -> Transcript:
     if start.utcoffset() is None:
         raise ValueError("missing capture timezone")
     origin = start.astimezone(UTC)
-    records: list[dict[str, Any]] = []
+    result = Transcript()
     size = 0
     for offset, block in windows(pcm, frames):
-        for first, last, text in await _transcribe(block, recognize):
+        end = offset + len(block) // 2
+        try:
+            # Validate the entire window before staging even its first sentence.
+            rows = parse(await recognize(block), block) if block.strip(b"\0") else []
+        except WindowError as exc:
+            result.windows.append(Window(offset, end, 0, exc.reason))
+            continue
+        result.windows.append(Window(offset, end, len(rows)))
+        for first, last, text in rows:
             record: dict[str, Any] = {
                 "type": "speech",
                 "format": "eupho_audio.speech.v1",
@@ -156,7 +185,7 @@ async def process(
             size += len(
                 json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
             )
-            if len(records) >= MAX_RECORDS or size > MAX_BYTES:
+            if len(result.records) >= MAX_RECORDS or size > MAX_BYTES:
                 raise ValueError("too many speech results")
-            records.append(record)
-    return records
+            result.records.append(record)
+    return result

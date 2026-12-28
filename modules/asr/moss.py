@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from modules.asr.prepare import check_snapshot, snapshot
+from modules.asr.quality import check_tokens
 
 CANN = Path("/usr/local/Ascend/cann")
 PROMPT = (
@@ -13,10 +14,6 @@ PROMPT = (
     "每一段需以起始时间戳和说话人编号（[S01]、[S02]、[S03]…）开头，"
     "正文为对应的语音内容，并在段末标注结束时间戳，以清晰标明该段语音范围。"
 )
-
-
-class Incomplete(Exception):
-    """Generation hit a limit. Do not publish a partial transcript."""
 
 
 class Moss:
@@ -83,12 +80,11 @@ class Moss:
         try:
             ids = self.model.generate(**inputs, max_new_tokens=budget, do_sample=False)
             new = ids[0, inputs["input_ids"].shape[1] :]
-            if (
-                not new.numel()
-                or new[-1].item() != self.model.generation_config.eos_token_id
-            ):
-                raise Incomplete
-            return str(self.processor.tokenizer.decode(new, skip_special_tokens=True))
+            tokens: list[int] = new.tolist()
+            check_tokens(tokens, self.model.generation_config.eos_token_id, budget)
+            return str(
+                self.processor.tokenizer.decode(tokens, skip_special_tokens=True)
+            )
         finally:
             # Some Transformers backends retain the previous call's KV cache.
             cast(dict[str, Any], vars(self.model)).pop("_cache", None)

@@ -13,7 +13,8 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
 from modules.asr import prepare, processor, worker
-from modules.common.pcm import RATE, duration, instant
+from modules.asr.quality import Reason, WindowError, check_tokens
+from modules.common.pcm import RATE, instant
 
 ORIGIN = datetime(2026, 1, 1, tzinfo=UTC)
 SECOND = b"\x01\x02" * RATE
@@ -24,7 +25,8 @@ class SpeechTests(IsolatedAsyncioTestCase):
         model = AsyncMock(
             return_value="[0.00][S01]嗯。[0.15][0.18][S02]我，我想说，\nhello！[1.00]"
         )
-        rows = await processor.process(io.BytesIO(SECOND), RATE, ORIGIN, model)
+        result = await processor.process(io.BytesIO(SECOND), RATE, ORIGIN, model)
+        rows = result.for_core()
         self.assertEqual(
             [r["data"]["text"] for r in rows], ["嗯。", "我，我想说，\nhello！"]
         )
@@ -45,14 +47,15 @@ class SpeechTests(IsolatedAsyncioTestCase):
 
     async def test_silence_and_tail(self) -> None:
         model = AsyncMock(return_value="")
-        self.assertEqual(
-            await processor.process(io.BytesIO(bytes(2 * RATE)), RATE, ORIGIN, model),
-            [],
+        result = await processor.process(
+            io.BytesIO(bytes(2 * RATE)), RATE, ORIGIN, model
         )
+        self.assertEqual(result.for_core(), [])
+        self.assertEqual(result.windows[0].status, "empty")
         model.assert_not_called()
         pcm = bytes(2 * processor.WINDOW) + SECOND[:1600]
         rows = await processor.process(io.BytesIO(pcm), len(pcm) // 2, ORIGIN, model)
-        self.assertEqual(rows, [])
+        self.assertEqual(rows.for_core(), [])
         model.assert_awaited_once()
         assert model.await_args is not None
         self.assertTrue(model.await_args.args[0].endswith(SECOND[:1600]))
@@ -76,15 +79,77 @@ class SpeechTests(IsolatedAsyncioTestCase):
                     AsyncMock(return_value="[0][S01]ok[1]"),
                 )
 
-    async def test_incomplete_generation_is_recomputed_from_pcm_or_fails(self) -> None:
-        model = AsyncMock(side_effect=["[0][S01]lost", "[0][S01]a[1]", "[0][S01]b[1]"])
-        rows = await processor.process(io.BytesIO(SECOND * 2), RATE * 2, ORIGIN, model)
-        self.assertEqual([r["data"]["text"] for r in rows], ["a", "b"])
-        self.assertEqual(rows[1]["started_at"], instant(ORIGIN + duration(RATE)))
+    async def test_middle_window_discarded_as_a_unit_without_retry(self) -> None:
+        pcm = SECOND * 65
+        model = AsyncMock(
+            side_effect=[
+                "[0][S01]first[1]",
+                "[0][S02]discard this too[1][1][S01]broken[99]",
+                "[0][S03]last[1]",
+            ]
+        )
+        result = await processor.process(io.BytesIO(pcm), len(pcm) // 2, ORIGIN, model)
+        self.assertEqual(model.await_count, 3)
+        self.assertEqual(b"".join(c.args[0] for c in model.await_args_list), pcm)
+        self.assertEqual(
+            [w.status for w in result.windows], ["success", "failed", "success"]
+        )
+        a, gap, b = result.windows
+        self.assertEqual(gap.failure, Reason.TIMESTAMP)
+        self.assertEqual((gap.start_frame, gap.end_frame), (a.end_frame, b.start_frame))
+        rows = result.for_core()
+        self.assertEqual([r["data"]["text"] for r in rows], ["first", "last"])
+        self.assertEqual(
+            rows[1]["started_at"],
+            instant(ORIGIN + timedelta(seconds=b.start_frame / RATE)),
+        )
+
+    async def test_failure_is_not_silence_and_success_can_be_empty(self) -> None:
+        pcm = SECOND * 31
+        model = AsyncMock(side_effect=[WindowError(Reason.TOKEN_LIMIT), ""])
+        result = await processor.process(io.BytesIO(pcm), len(pcm) // 2, ORIGIN, model)
+        self.assertEqual([w.status for w in result.windows], ["failed", "empty"])
+        self.assertEqual(result.for_core(), [])
+        self.assertEqual(model.await_count, 2)
         invalid = AsyncMock(return_value="[0][S01]lost")
-        with self.assertRaises(processor.Incomplete):
-            await processor.process(io.BytesIO(SECOND), RATE, ORIGIN, invalid)
-        invalid.assert_awaited_once()
+        result = await processor.process(
+            io.BytesIO(pcm), len(pcm) // 2, ORIGIN, invalid
+        )
+        self.assertEqual([w.failure for w in result.windows], [Reason.OUTPUT] * 2)
+        with self.assertRaisesRegex(RuntimeError, "all ASR windows failed"):
+            result.for_core()
+        self.assertEqual(invalid.await_count, 2)
+
+    def test_token_repetition_and_missing_eos(self) -> None:
+        check_tokens([1, 1, 1, 0], 0, 4)
+        for tokens, budget, reason in [
+            ([1, 2, 3], 3, Reason.TOKEN_LIMIT),
+            ([], 8, Reason.OUTPUT),
+            ([1, 2], 8, Reason.OUTPUT),
+            ([101] + list(range(1, 31)) * 5 + [0], 200, Reason.TOKEN_LOOP),
+            ([3] * 130, 130, Reason.TOKEN_LOOP),
+        ]:
+            with self.assertRaises(WindowError) as error:
+                check_tokens(tokens, 0, budget)
+            self.assertEqual(error.exception.reason, reason)
+
+    def test_eos_does_not_mask_structural_or_lexical_loops(self) -> None:
+        empty = "".join(f"[{i}][S01][{i + 1}]" for i in range(16))
+        repeated = "".join(
+            f"[{i}][S01]This is a synthetic example![{i + 1}]" for i in range(6)
+        )
+        for raw, reason in [
+            (empty, Reason.STRUCTURE_LOOP),
+            ("[0][S01]对[1]" * 4, Reason.STRUCTURE_LOOP),
+            (repeated, Reason.TEXT_LOOP),
+        ]:
+            with self.assertRaises(WindowError) as error:
+                processor.parse(raw, SECOND * 20)
+            self.assertEqual(error.exception.reason, reason)
+        natural = "对对对。我，我，我明白了。嗯，好好好。"
+        self.assertEqual(
+            processor.parse(f"[0][S01]{natural}[1]", SECOND), [(0, RATE, natural)]
+        )
 
     def test_empty_timed_span_does_not_drop_adjacent_speech(self) -> None:
         self.assertEqual(processor.parse("[0][S01] [0.9]", SECOND), [])
@@ -93,7 +158,7 @@ class SpeechTests(IsolatedAsyncioTestCase):
             [(1920, 4800, "对。")],
         )
         for malformed in ("[0][S01]", "[1][S01][0]", "[0][S01][5]"):
-            with self.assertRaises(processor.Incomplete):
+            with self.assertRaises(WindowError):
                 processor.parse(malformed, SECOND)
 
     def test_pause_not_character_interpolation(self) -> None:
@@ -114,7 +179,7 @@ class SpeechTests(IsolatedAsyncioTestCase):
             "[0][S01]a[1]truncated",
             "[0][S01]甲[0.4][0.5]乙[1]",
         ]:
-            with self.assertRaises(processor.Incomplete):
+            with self.assertRaises(WindowError):
                 processor.parse(invalid, SECOND)
 
     def test_half_hour_windows_cover_each_sample_once(self) -> None:
@@ -167,6 +232,32 @@ class SnapshotTests(TestCase):
 
 
 class WorkerTests(IsolatedAsyncioTestCase):
+    async def test_local_timeout_or_lost_worker_does_not_retry_the_failed_window(
+        self,
+    ) -> None:
+        data = SECOND * 31
+        for fault, reason in (
+            (TimeoutError(), Reason.TIMEOUT),
+            (EOFError(), Reason.INFERENCE),
+        ):
+            service = worker.Worker()
+            request = AsyncMock(side_effect=[fault, "[0][S01]tail[1]"])
+            with (
+                patch.object(service, "start", AsyncMock()) as start,
+                patch.object(service, "close", AsyncMock()) as close,
+                patch.object(service, "_request", request),
+            ):
+                result = await processor.process(
+                    io.BytesIO(data), len(data) // 2, ORIGIN, service.recognize_window
+                )
+            self.assertEqual(result.windows[0].failure, reason)
+            self.assertEqual(
+                [row["data"]["text"] for row in result.for_core()], ["tail"]
+            )
+            self.assertEqual(request.await_count, 2)
+            self.assertEqual(start.await_count, 2)
+            close.assert_awaited_once()
+
     async def test_worker_reuse_wrong_reply_and_cancellation(self) -> None:
         with (
             TemporaryDirectory() as tmp,
@@ -184,7 +275,8 @@ while header:=s.recv(h.size,socket.MSG_WAITALL):
     k,n=h.unpack(header);data=s.recv(n,socket.MSG_WAITALL)
     if data[0]==2:k=bytes(16)
     if data[0]==3:time.sleep(20)
-    s.sendall(h.pack(k,1)+b'T')
+    reply=b'Ftoken_limit' if data[0]==4 else b'T'
+    s.sendall(h.pack(k,len(reply))+reply)
 """)
             with patch.object(worker, "__file__", str(stub)):
                 service = worker.Worker()
@@ -192,6 +284,11 @@ while header:=s.recv(h.size,socket.MSG_WAITALL):
                     await service.start()
                     child = service.child
                     assert child
+                    with self.assertRaisesRegex(RuntimeError, "all ASR windows failed"):
+                        await service.infer(
+                            io.BytesIO(b"\4" * len(SECOND)), RATE, ORIGIN, root
+                        )
+                    self.assertIs(service.child, child)
                     for _ in range(2):
                         self.assertEqual(
                             await service.infer(io.BytesIO(SECOND), RATE, ORIGIN, root),
