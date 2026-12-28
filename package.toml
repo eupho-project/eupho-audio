@@ -3,7 +3,7 @@ manifest_version = 1
 [package]
 namespace = "eupho"
 id = "audio"
-version = "0.4.0"
+version = "0.5.0"
 
 files = [
     "launch",
@@ -40,7 +40,7 @@ optional = false
 id = "asr"
 name = "语音转写"
 description = "用本机昇腾 NPU 转写多语言录音，保留片段时间，不输出说话人。"
-version = "0.1.0"
+version = "0.2.0"
 protocol = "1.0"
 pipe = true
 command = ["./launch", "asr"]
@@ -51,5 +51,5 @@ startup_timeout_ms = 600000
 
 [[modules.requires]]
 service = "eupho.task_context"
-version = "4.0"
+version = "4.1"
 optional = false

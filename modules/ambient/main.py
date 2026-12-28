@@ -2,7 +2,7 @@
 
 import asyncio
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO
 
@@ -12,10 +12,12 @@ if __name__ == "__main__":
 from modules.ambient.processor import Settings
 from modules.ambient.worker import infer
 from modules.common import main as protocol
+from modules.common.result import InferenceResult
 
 
 class Processor(protocol.Processor):
     module = Path(__file__).resolve().parent
+    context_version = "4.0"
 
     def inference(self, options: protocol.Frame) -> protocol.Inference:
         if set(options) != {"settings"}:
@@ -24,9 +26,9 @@ class Processor(protocol.Processor):
         Settings.parse(settings)
 
         async def run(
-            pcm: IO[bytes], frames: int, start: datetime, scratch: Path
-        ) -> list[protocol.Frame]:
-            return await infer(pcm, frames, start, settings, scratch)
+            pcm: IO[bytes], frames: int, start: datetime, scratch: Path, span: timedelta
+        ) -> InferenceResult:
+            return InferenceResult(await infer(pcm, frames, start, settings, scratch))
 
         return run
 
