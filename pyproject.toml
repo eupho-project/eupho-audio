@@ -1,6 +1,6 @@
 [project]
 name = "eupho-audio"
-version = "0.4.0"
+version = "0.5.0"
 requires-python = ">=3.14,<3.15"
 dependencies = ["tenon-module-sdk==0.1.0.dev0"]
 
@@ -27,7 +27,7 @@ target-version = "py314"
 # These modules also run in the isolated CPython 3.12 inference environment.
 [tool.ruff.per-file-target-version]
 "modules/asr/*.py" = "py312"
-"modules/common/{assets,pcm}.py" = "py312"
+"modules/common/{assets,pcm,result}.py" = "py312"
 
 [tool.ruff.lint]
 extend-select = ["I"]

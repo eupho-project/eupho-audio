@@ -9,16 +9,17 @@ import socket
 import struct
 import sys
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import IO, Any, BinaryIO, cast
+from typing import IO, BinaryIO, cast
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from modules.asr import moss, processor
 from modules.asr.quality import Reason, WindowError
+from modules.common.result import InferenceResult
 
 _HEADER = struct.Struct("!16sI")
 _READY = b"MOSS/1\n"
@@ -180,8 +181,13 @@ class Worker:
             raise WindowError(reason) from None
 
     async def infer(
-        self, pcm: IO[bytes], frames: int, start: datetime, scratch: Path
-    ) -> list[dict[str, Any]]:
+        self,
+        pcm: IO[bytes],
+        frames: int,
+        start: datetime,
+        scratch: Path,
+        span: timedelta,
+    ) -> InferenceResult:
         if self.busy:
             raise RuntimeError("busy")
         self.busy = True
@@ -193,7 +199,7 @@ class Worker:
             raise
         finally:
             self.busy = False
-        return result.for_core()
+        return result.for_core(span)
 
     async def close(self) -> None:
         # A second cancellation (e.g. a binding change during failure cleanup)

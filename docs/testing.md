@@ -28,7 +28,7 @@ PYTHONPATH="${TENON_SRC:?Tenon 源码根}/sdk/python" python3.14 -BS -m tests.pi
 
 ## 从 Git 或本地目录安装
 
-配套基线：[Tenon](https://github.com/eupho-project/tenon-host/tree/96370915c357f82a95ceff36e7044dec2296bc99) 和 Eupho Core 0.15.0（`eupho.task_context` 4.0）。先更新宿主，再安装声明 `pipe = true` 的双方；不能与只提供旧任务上下文的 Core 混用。以下只用于新建的隔离测试根，不对正在运行的实例执行管理命令。先准备受信 `TENON` 二进制和含本改造的 Git 来源。未合入的改动不能通过远端 `dev` 验证；可以用本机仓库绝对路径和已提交的完整修订。
+配套基线：[Tenon](https://github.com/eupho-project/tenon-host/tree/96370915c357f82a95ceff36e7044dec2296bc99) 和支持 [Server #166](https://github.com/eupho-project/eupho-server/issues/166) 的 Eupho Core。环境音要求 `eupho.task_context` 4.0；ASR 要求 4.1，只有 4.0 时不得启动 ASR 或回退提交。先更新宿主和 Core，再安装声明 `pipe = true` 的音频包，核对并批准对应版本的服务许可。以下只用于新建的隔离测试根，不对正在运行的实例执行管理命令。先准备受信 `TENON` 二进制和含本改造的 Git 来源。未合入的改动不能通过远端 `dev` 验证；可以用本机仓库绝对路径和已提交的完整修订。
 
 ```sh
 set -eu
@@ -84,11 +84,26 @@ mkdir -p -m 700 "$ASR_CACHE"
 
 [ASR 回归](../tests/test_asr.py)使用替身验证时间范围、短答、空段、截断、错误响应、取消清理和常驻复用；[任务回归](../tests/test_asr_module.py)验证初始化、无设置和换绑。ARM64 CI 还检查 NPU 依赖锁及 3.12 入口导入，不接入设备或下载模型。
 
-### 单窗口失败与兼容提交
+### 单窗口失败与部分成功
 
 每窗最多调用一次模型。生成完成后检查 EOS 和 token 上限；对 token（至少连续 4 轮、覆盖至少 96 个 token）及合并各语段后的归一化文字（至少连续 6 轮、覆盖至少 64 个字母或数字）检查周期 1–96 的精确重复。连续 12 段空时间标记或同一时间区间出现 4 次也视为疑似退化。阈值为保守的内部经验值，不是识别准确率保证，不能据此直接删改一句话中的重复内容。检测在生成后进行，不是提前终止生成。
 
-验证三窗中第二窗失败时只提交第一和第三窗，后者时间不前移。有效窗口均无文字时允许零条 `complete`，所有窗口失败时必须 `fail`。局部超时或推理进程退出要先清理旧进程，再为下个有声窗口创建新实例；不得重试旧窗口。原件或工作进程回执身份不符、绑定丢失、外层取消、整体超时和额度错误不能按窗口失败吞掉。当前协议不包含失败区间，不能靠 `succeeded` 推断完整覆盖，见 [Server #166](https://github.com/eupho-project/eupho-server/issues/166)。
+在 4.1 绑定上检查三种终态：全窗正常只提交 `complete({handle, size, sha256})`；全窗失败只发 `fail`，不发 `emit`；混合时按原顺序提交正常窗口的记录，在同一份 `complete` 中增加 `coverage`。例如三个窗口中第二窗失败，第三窗时间不前移，`coverage` 如下：
+
+```json
+{
+  "succeeded_units": 2,
+  "failed_units": 1,
+  "gaps": [{"start_ms": 29940, "end_ms": 59880, "reason": "token_limit"}],
+  "gaps_truncated": false
+}
+```
+
+- 按窗口而非记录计数，两个整数各在 1–2147483647 之间。纯零 PCM 和正常无文字窗口算成功；混合结果可以没有任何 `emit`。
+- 每个可定位的失败窗口对应一个缺口，相邻也不合并。区间为相对原件起点的整数毫秒 `[start_ms, end_ms)`，按时间排序且不重叠。末端不超过元数据时长向上取整的毫秒数；采样较短时不延长。无法定位的窗口只计入失败总数。只保留前 128 个可定位缺口，超过时 `gaps_truncated` 为 `true`，否则为 `false`。
+- `reason` 只用[枚举原因码](../modules/asr/quality.py)，最长 64 字符，匹配 `^[a-z][a-z0-9]*([_-][a-z0-9]+)*$`，不带原文、账号、路径或异常详情。
+
+局部超时或推理进程退出要先清理旧进程，再为下个有声窗口创建新实例；不得重试旧窗口。原件传输错误、工作进程回执身份不符、绑定丢失、外层取消、整体超时、额度错误和候选回执异常不能按窗口失败吞掉。终态回执未知时不重发，也不补发 `fail`。
 
 ## 真实 PANNs 推理
 
@@ -102,7 +117,7 @@ mkdir -p -m 700 "$ASR_CACHE"
 
 ## 官方 Core 验收
 
-按[官方指南](https://github.com/eupho-project/eupho-server/blob/e026a84a6f802240b1df9eccd11778f7bdef5ee1/docs/developer/testing.md)准备受信 Core 源码、Tenon 和私有 PostgreSQL 的运行依赖。请核对本地 Core 0.15.0 的配套指南与实际修订。`eupho_check` 接受本地目录，不是 Git 来源管理器。指定与待验提交相同的干净源码树，使用它自己的检查指纹。动态检查会新建临时运行根，不复用上面的预热环境，目标模块可能重新下载依赖与模型。`--timeout` 是任务等待时间，不延长冷启动期限。
+按[官方指南](https://github.com/eupho-project/eupho-server/blob/e026a84a6f802240b1df9eccd11778f7bdef5ee1/docs/developer/testing.md)准备受信 Core 源码、Tenon 和私有 PostgreSQL 的运行依赖。请以本地 Core 配套指南和实际修订为准，尤其要确认 ASR 可用的 4.1 绑定。`eupho_check` 接受本地目录，不是 Git 来源管理器。指定与待验提交相同的干净源码树，使用它自己的检查指纹。动态检查会新建临时运行根，不复用上面的预热环境，目标模块可能重新下载依赖与模型。`--timeout` 是任务等待时间，不延长冷启动期限。
 
 ```sh
 SRC=$PWD

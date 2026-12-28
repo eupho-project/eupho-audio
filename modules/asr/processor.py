@@ -4,17 +4,20 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import IO, Any
 
 from modules.asr.quality import Reason, WindowError, check_text
 from modules.common.pcm import MAX_SECONDS, RATE, duration, instant
+from modules.common.result import Gap, InferenceResult
 
 MODEL = "moss-transcribe-diarize-e8681d68-bf16-asr-v1"
 WINDOW = RATE * 30
 HOP = RATE // 100
 MAX_RECORDS = 4096
 MAX_BYTES = 8 << 20
+MAX_UNITS = 2_147_483_647
+MAX_GAPS = 128
 _TIME = r"\[([0-9]{1,5}(?:\.[0-9]{1,6})?)\]"
 _HEADER = _TIME + r"\[S[0-9]{1,4}\]"
 _TURN = re.compile(
@@ -44,12 +47,46 @@ class Transcript:
     records: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     windows: list[Window] = field(default_factory=list[Window])
 
-    def for_core(self) -> list[dict[str, Any]]:
-        # eupho-server#166: v4 accepts only the input receipt at complete.
-        # An empty *successful* window is coverage, not a model failure.
-        if not any(window.failure is None for window in self.windows):
+    def for_core(self, span: timedelta) -> InferenceResult:
+        # Empty speech and silent PCM are successful units, independent of record count.
+        succeeded = sum(w.failure is None for w in self.windows)
+        failed = len(self.windows) - succeeded
+        if not succeeded:
             raise RuntimeError("all ASR windows failed")
-        return self.records
+        if not failed:
+            return InferenceResult(self.records)
+        if max(succeeded, failed) > MAX_UNITS:
+            raise ValueError("too many ASR windows")
+
+        # Keep the sample clock, but never exceed the declared capture interval.
+        # Interior cuts are on a 10 ms grid; round a fractional tail up only once.
+        limit_ms = -(-span // timedelta(milliseconds=1))
+        gaps: list[Gap] = []
+        truncated = False
+        for window in self.windows:
+            if window.failure is None:
+                continue
+            start = window.start_frame * 1000 // RATE
+            end = min(limit_ms, (window.end_frame * 1000 + RATE - 1) // RATE)
+            if gaps:
+                start = max(start, gaps[-1]["end_ms"])
+            if not 0 <= start < end:
+                continue  # No representable interval; still counted as a failed unit.
+            if len(gaps) == MAX_GAPS:
+                truncated = True
+                break
+            gaps.append(
+                {"start_ms": start, "end_ms": end, "reason": window.failure.value}
+            )
+        return InferenceResult(
+            self.records,
+            {
+                "succeeded_units": succeeded,
+                "failed_units": failed,
+                "gaps": gaps,
+                "gaps_truncated": truncated,
+            },
+        )
 
 
 def _levels(pcm: bytes) -> list[int]:

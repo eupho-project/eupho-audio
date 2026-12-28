@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -15,6 +15,7 @@ from modules.asr.quality import Reason, WindowError
 from modules.asr.worker import Worker
 from modules.common import main
 from modules.common.pcm import RATE
+from modules.common.result import InferenceResult
 from tests.test_module import INPUT, REQUEST, SETTINGS, Peer
 
 
@@ -22,11 +23,11 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.scratch = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, TENON_MODULE_CACHE=str(self.scratch)))
-        self.peer = Peer(self.scratch)
+        self.peer = Peer(self.scratch, "4.1")
         self.peer.resources["cache"] = str(self.scratch)
         self.factory = self.enterContext(patch.object(asr, "Worker", autospec=True))
         self.worker = self.factory.return_value
-        self.worker.infer.return_value = []
+        self.worker.infer.return_value = InferenceResult([])
         self.enterContext(
             patch.object(main, "decode", AsyncMock(return_value=2 * RATE))
         )
@@ -60,7 +61,8 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
         await self.start("test-task")
         await self.finish()
         self.worker.infer.assert_awaited_once()
-        pcm, frames, start, scratch = self.worker.infer.await_args.args
+        pcm, frames, start, scratch, span = self.worker.infer.await_args.args
+        self.assertEqual(span, timedelta(seconds=2))
         self.assertTrue(pcm.closed)
         self.assertEqual(frames, 2 * RATE)
         self.assertEqual(start, datetime.fromisoformat(INPUT["started_at"]))
@@ -83,13 +85,25 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
         self.factory.assert_not_called()
         assert run.await_args is not None
         identity, version, initialize, invoke = run.await_args.args
-        self.assertEqual((identity, version), ("eupho.audio.asr", "0.1.0"))
+        self.assertEqual((identity, version), ("eupho.audio.asr", "0.2.0"))
         await initialize({})
         self.worker.start.assert_awaited_once_with()
         with self.assertRaisesRegex(ValueError, "invalid-request"):
             await invoke(1, REQUEST)  # 环境音的设置快照不适用于 ASR。
         await run.await_args.kwargs["close"]()
         self.worker.close.assert_awaited_once_with()
+
+    async def test_requires_41_even_for_ordinary_success(self) -> None:
+        self.peer.context_version = "4.0"
+        with self.assertRaisesRegex(ValueError, "invalid deployment"):
+            await self.module.initialize({})
+        self.factory.assert_not_called()
+        self.peer.context_version = "4.1"
+        await self.module.initialize({})
+        self.peer.context_version = "4.0"
+        with self.assertRaisesRegex(ValueError, "invalid caller or binding"):
+            await self.start("no-downgrade")
+        self.peer.create_pipe.assert_not_awaited()
 
     async def test_failed_start_is_cleaned_up(self) -> None:
         self.worker.start.side_effect = RuntimeError("startup")
@@ -99,8 +113,7 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
         self.worker.close.assert_awaited_once_with()
         self.worker.infer.assert_not_awaited()
 
-    async def test_partial_success_uses_v4_receipt_and_never_reopens(self) -> None:
-        await self.module.initialize({})
+    async def run_windows(self, replies: list[str | Exception]) -> list[str]:
         service = Worker()
         self.worker.infer.side_effect = service.infer
         pcm = b"\1\2" * (RATE * 65)
@@ -109,41 +122,107 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
             args[3].write(pcm)
             return len(pcm) // 2
 
+        self.peer.calls.clear()
+        self.peer.create_pipe.reset_mock()
+        request = AsyncMock(side_effect=replies)
+        with (
+            patch.object(main, "decode", decode),
+            patch.object(service, "start", AsyncMock()),
+            patch.object(service, "_request", request),
+            patch.dict(INPUT, ended_at="2026-01-01T00:01:04.987001Z"),
+        ):
+            await self.start("synthetic")
+            await self.finish()
+        self.assertEqual(request.await_count, len(replies))
+        self.peer.create_pipe.assert_awaited_once()
+        return [m for m, _ in self.peer.calls]
+
+    async def test_window_outcomes_and_exact_receipts(self) -> None:
+        await self.module.initialize({})
         valid = "[0][S01]ok[1]"
         bad = WindowError(Reason.TOKEN_LIMIT)
-        for replies, expected in (
-            ([valid, bad, valid], ["open", "emit", "emit", "complete"]),
-            ([bad, "", bad], ["open", "complete"]),
-            ([bad, bad, bad], ["open", "fail"]),
-        ):
-            self.peer.calls.clear()
-            self.peer.create_pipe.reset_mock()
-            request = AsyncMock(side_effect=replies)
-            with (
-                patch.object(main, "decode", decode),
-                patch.object(service, "start", AsyncMock()),
-                patch.object(service, "_request", request),
-            ):
-                with patch.dict(INPUT, ended_at="2026-01-01T00:01:05Z"):
-                    await self.start("synthetic")
-                await self.finish()
-            self.assertEqual(request.await_count, 3)
-            self.peer.create_pipe.assert_awaited_once()
-            self.assertEqual([m for m, _ in self.peer.calls], expected)
-            if expected[-1] == "complete":
-                self.assertEqual(
-                    self.peer.calls[-1][1],
-                    {
-                        "handle": "synthetic",
-                        "size": 10,
-                        "sha256": hashlib.sha256(b"0123456789").hexdigest(),
-                    },
-                )
+        receipt = {
+            "handle": "synthetic",
+            "size": 10,
+            "sha256": hashlib.sha256(b"0123456789").hexdigest(),
+        }
+        self.assertEqual(
+            await self.run_windows([valid, bad, valid]),
+            ["open", "emit", "emit", "complete"],
+        )
+        self.assertEqual(
+            self.peer.calls[-1][1],
+            receipt
+            | {
+                "coverage": {
+                    "succeeded_units": 2,
+                    "failed_units": 1,
+                    "gaps": [
+                        {"start_ms": 29940, "end_ms": 59880, "reason": "token_limit"}
+                    ],
+                    "gaps_truncated": False,
+                }
+            },
+        )
+        self.assertEqual(
+            await self.run_windows([bad, "", "private"]), ["open", "complete"]
+        )
+        self.assertEqual(
+            self.peer.calls[-1][1],
+            receipt
+            | {
+                "coverage": {
+                    "succeeded_units": 1,
+                    "failed_units": 2,
+                    "gaps": [
+                        {"start_ms": 0, "end_ms": 29940, "reason": "token_limit"},
+                        {
+                            "start_ms": 59880,
+                            "end_ms": 64988,
+                            "reason": "invalid_output",
+                        },
+                    ],
+                    "gaps_truncated": False,
+                }
+            },
+        )
+        self.assertEqual(await self.run_windows([bad, bad, bad]), ["open", "fail"])
+        self.assertEqual(
+            self.peer.calls[-1][1],
+            {"handle": "synthetic", "reason": "processor-failed"},
+        )
+        self.assertEqual(
+            await self.run_windows(["", valid, ""]), ["open", "emit", "complete"]
+        )
+        self.assertEqual(self.peer.calls[-1][1], receipt)
+
+    async def test_partial_does_not_relax_receipts_or_worker_protocol(self) -> None:
+        await self.module.initialize({})
+        valid = "[0][S01]ok[1]"
+        bad = WindowError(Reason.TOKEN_LIMIT)
+        self.peer.bad_ack = "complete"
+        self.assertEqual(
+            await self.run_windows([valid, bad, ""]), ["open", "emit", "complete"]
+        )
+        self.assertIn("coverage", self.peer.calls[-1][1])
+        self.peer.bad_ack = "emit"
+        self.assertEqual(
+            await self.run_windows([valid, bad, valid]), ["open", "emit", "fail"]
+        )
+        self.peer.bad_ack = ""
+        self.assertEqual(
+            await self.run_windows([valid, bad, ValueError("private")]),
+            ["open", "fail"],
+        )
+        self.assertNotIn("private", repr(self.peer.calls))
 
     async def test_new_handle_after_inference_failure(self) -> None:
         await self.module.initialize({})
         record = {"data": {"text": "synthetic"}}
-        self.worker.infer.side_effect = [RuntimeError("private"), [record]]
+        self.worker.infer.side_effect = [
+            RuntimeError("private"),
+            InferenceResult([record]),
+        ]
         for handle in ("first", "second"):
             await self.start(handle)
             await self.finish()

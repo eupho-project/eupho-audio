@@ -13,6 +13,7 @@ from modules.common import main as protocol
 
 class Processor(protocol.Processor):
     module = Path(__file__).resolve().parent
+    context_version = "4.1"
     worker: Worker | None = None
 
     async def initialize(self, config: protocol.Frame) -> None:

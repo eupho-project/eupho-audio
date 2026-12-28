@@ -38,7 +38,8 @@ REQUEST = {
 
 
 class Peer:
-    def __init__(self, scratch: Path) -> None:
+    def __init__(self, scratch: Path, context_version: str = "4.0") -> None:
+        self.context_version = context_version
         self.resources = {"runtime": str(scratch)}
         self.binding = "binding-1"
         self.handle = "test-task"
@@ -55,7 +56,7 @@ class Peer:
         if (service, provider, version) == (
             "eupho.task_context",
             "eupho.core.main",
-            "4.0",
+            self.context_version,
         ):
             return self.binding
         return None
@@ -320,13 +321,18 @@ class ModuleTests(IsolatedAsyncioTestCase):
         doc = tomllib.loads((main.ROOT / "package.toml").read_text())
         package = doc["package"]
         self.assertEqual((package["namespace"], package["id"]), ("eupho", "audio"))
-        self.assertEqual(package["version"], "0.4.0")
-        versions = {"ambient": "0.4.0", "asr": "0.1.0"}
+        self.assertEqual(package["version"], "0.5.0")
+        versions = {"ambient": ("0.4.0", "4.0"), "asr": ("0.2.0", "4.1")}
         self.assertCountEqual([m["id"] for m in doc["modules"]], versions.keys())
-        context = {"service": "eupho.task_context", "version": "4.0", "optional": False}
         for module in doc["modules"]:
             name = module["id"]
-            self.assertEqual(module["version"], versions[name])
+            version, required = versions[name]
+            context = {
+                "service": "eupho.task_context",
+                "version": required,
+                "optional": False,
+            }
+            self.assertEqual(module["version"], version)
             self.assertIs(module["pipe"], True)
             self.assertEqual(module["provides"], {"eupho.processor": ["2.0"]})
             self.assertEqual(module["requires"], [context])

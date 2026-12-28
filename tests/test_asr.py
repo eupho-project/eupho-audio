@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 from modules.asr import prepare, processor, worker
 from modules.asr.quality import Reason, WindowError, check_tokens
 from modules.common.pcm import RATE, instant
+from modules.common.result import InferenceResult
 
 ORIGIN = datetime(2026, 1, 1, tzinfo=UTC)
 SECOND = b"\x01\x02" * RATE
@@ -26,7 +27,7 @@ class SpeechTests(IsolatedAsyncioTestCase):
             return_value="[0.00][S01]嗯。[0.15][0.18][S02]我，我想说，\nhello！[1.00]"
         )
         result = await processor.process(io.BytesIO(SECOND), RATE, ORIGIN, model)
-        rows = result.for_core()
+        rows = result.records
         self.assertEqual(
             [r["data"]["text"] for r in rows], ["嗯。", "我，我想说，\nhello！"]
         )
@@ -50,12 +51,14 @@ class SpeechTests(IsolatedAsyncioTestCase):
         result = await processor.process(
             io.BytesIO(bytes(2 * RATE)), RATE, ORIGIN, model
         )
-        self.assertEqual(result.for_core(), [])
+        self.assertEqual(result.for_core(timedelta(seconds=1)), InferenceResult([]))
         self.assertEqual(result.windows[0].status, "empty")
         model.assert_not_called()
         pcm = bytes(2 * processor.WINDOW) + SECOND[:1600]
         rows = await processor.process(io.BytesIO(pcm), len(pcm) // 2, ORIGIN, model)
-        self.assertEqual(rows.for_core(), [])
+        self.assertEqual(
+            rows.for_core(timedelta(milliseconds=30050)), InferenceResult([])
+        )
         model.assert_awaited_once()
         assert model.await_args is not None
         self.assertTrue(model.await_args.args[0].endswith(SECOND[:1600]))
@@ -97,7 +100,7 @@ class SpeechTests(IsolatedAsyncioTestCase):
         a, gap, b = result.windows
         self.assertEqual(gap.failure, Reason.TIMESTAMP)
         self.assertEqual((gap.start_frame, gap.end_frame), (a.end_frame, b.start_frame))
-        rows = result.for_core()
+        rows = result.records
         self.assertEqual([r["data"]["text"] for r in rows], ["first", "last"])
         self.assertEqual(
             rows[1]["started_at"],
@@ -109,7 +112,9 @@ class SpeechTests(IsolatedAsyncioTestCase):
         model = AsyncMock(side_effect=[WindowError(Reason.TOKEN_LIMIT), ""])
         result = await processor.process(io.BytesIO(pcm), len(pcm) // 2, ORIGIN, model)
         self.assertEqual([w.status for w in result.windows], ["failed", "empty"])
-        self.assertEqual(result.for_core(), [])
+        partial = result.for_core(timedelta(seconds=31))
+        self.assertEqual(partial.records, [])
+        self.assertIsNotNone(partial.coverage)
         self.assertEqual(model.await_count, 2)
         invalid = AsyncMock(return_value="[0][S01]lost")
         result = await processor.process(
@@ -117,8 +122,72 @@ class SpeechTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual([w.failure for w in result.windows], [Reason.OUTPUT] * 2)
         with self.assertRaisesRegex(RuntimeError, "all ASR windows failed"):
-            result.for_core()
+            result.for_core(timedelta(seconds=31))
         self.assertEqual(invalid.await_count, 2)
+
+    async def test_silent_success_and_partial_sample_tail(self) -> None:
+        pcm = bytes(2 * processor.WINDOW) + SECOND + b"\1\2"
+        model = AsyncMock(side_effect=WindowError(Reason.INFERENCE))
+        result = await processor.process(io.BytesIO(pcm), len(pcm) // 2, ORIGIN, model)
+        model.assert_awaited_once()
+        self.assertEqual([w.status for w in result.windows], ["empty", "failed"])
+        partial = result.for_core(timedelta(milliseconds=31050))
+        self.assertEqual(partial.records, [])
+        self.assertEqual(
+            partial.coverage,
+            {
+                "succeeded_units": 1,
+                "failed_units": 1,
+                "gaps": [
+                    {"start_ms": 29940, "end_ms": 31001, "reason": "inference_error"}
+                ],
+                "gaps_truncated": False,
+            },
+        )
+
+    def test_gap_bounds_and_counts_are_independent(self) -> None:
+        # More windows than a real 31-minute recording permits, to exercise the cap.
+        result = processor.Transcript(windows=[processor.Window(0, RATE, 0)])
+        for i in range(1, 130):
+            result.windows.append(
+                processor.Window(i * RATE, (i + 1) * RATE, 0, Reason.TIMEOUT)
+            )
+            if i < 128:
+                continue
+            coverage = result.for_core(timedelta(seconds=i + 1)).coverage
+            assert coverage is not None
+            self.assertEqual(coverage["succeeded_units"], 1)
+            self.assertEqual(coverage["failed_units"], i)
+            self.assertIs(coverage["gaps_truncated"], i > 128)
+            self.assertEqual(
+                coverage["gaps"],
+                [
+                    {
+                        "start_ms": n * 1000,
+                        "end_ms": (n + 1) * 1000,
+                        "reason": "timeout",
+                    }
+                    for n in range(1, 129)
+                ],
+            )
+        # Outside the metadata interval: omit the gap, not the failed unit.
+        self.assertEqual(
+            result.for_core(timedelta(seconds=1)).coverage,
+            {
+                "succeeded_units": 1,
+                "failed_units": 129,
+                "gaps": [],
+                "gaps_truncated": False,
+            },
+        )
+        self.assertEqual(processor.MAX_UNITS, 2_147_483_647)
+        with patch.object(processor, "MAX_UNITS", 128), self.assertRaises(ValueError):
+            result.for_core(timedelta(seconds=130))
+
+    def test_reason_codes_are_bounded_and_public(self) -> None:
+        for reason in Reason:
+            self.assertLessEqual(len(reason.value), 64)
+            self.assertRegex(reason.value, r"^[a-z][a-z0-9]*([_-][a-z0-9]+)*\Z")
 
     def test_token_repetition_and_missing_eos(self) -> None:
         check_tokens([1, 1, 1, 0], 0, 4)
@@ -251,9 +320,7 @@ class WorkerTests(IsolatedAsyncioTestCase):
                     io.BytesIO(data), len(data) // 2, ORIGIN, service.recognize_window
                 )
             self.assertEqual(result.windows[0].failure, reason)
-            self.assertEqual(
-                [row["data"]["text"] for row in result.for_core()], ["tail"]
-            )
+            self.assertEqual([row["data"]["text"] for row in result.records], ["tail"])
             self.assertEqual(request.await_count, 2)
             self.assertEqual(start.await_count, 2)
             close.assert_awaited_once()
@@ -280,38 +347,33 @@ while header:=s.recv(h.size,socket.MSG_WAITALL):
 """)
             with patch.object(worker, "__file__", str(stub)):
                 service = worker.Worker()
+
+                async def infer(data: bytes = SECOND) -> InferenceResult:
+                    return await service.infer(
+                        io.BytesIO(data), RATE, ORIGIN, root, timedelta(seconds=1)
+                    )
+
                 try:
                     await service.start()
                     child = service.child
                     assert child
                     with self.assertRaisesRegex(RuntimeError, "all ASR windows failed"):
-                        await service.infer(
-                            io.BytesIO(b"\4" * len(SECOND)), RATE, ORIGIN, root
-                        )
+                        await infer(b"\4" * len(SECOND))
                     self.assertIs(service.child, child)
                     for _ in range(2):
-                        self.assertEqual(
-                            await service.infer(io.BytesIO(SECOND), RATE, ORIGIN, root),
-                            [],
-                        )
+                        self.assertEqual(await infer(), InferenceResult([]))
                         self.assertIs(service.child, child)
                     with self.assertRaises(ValueError):
-                        await service.infer(
-                            io.BytesIO(b"\2" * len(SECOND)), RATE, ORIGIN, root
-                        )
+                        await infer(b"\2" * len(SECOND))
                     self.assertIsNotNone(child.returncode)
                     await service.start()
                     other = service.child
                     assert other
                     self.assertIsNot(child, other)
-                    task = asyncio.create_task(
-                        service.infer(
-                            io.BytesIO(b"\3" * len(SECOND)), RATE, ORIGIN, root
-                        )
-                    )
+                    task = asyncio.create_task(infer(b"\3" * len(SECOND)))
                     await asyncio.sleep(0.05)
                     with self.assertRaises(RuntimeError):
-                        await service.infer(io.BytesIO(SECOND), RATE, ORIGIN, root)
+                        await infer()
                     task.cancel()
                     async with asyncio.timeout(3):
                         while service.channel is not None:
@@ -320,9 +382,7 @@ while header:=s.recv(h.size,socket.MSG_WAITALL):
                         with self.assertRaises(asyncio.CancelledError):
                             await task
                     self.assertIsNotNone(other.returncode)
-                    self.assertEqual(
-                        await service.infer(io.BytesIO(SECOND), RATE, ORIGIN, root), []
-                    )
+                    self.assertEqual(await infer(), InferenceResult([]))
                     await service.close()
                     self.assertFalse(list(root.glob(".worker-*")))
                 finally:

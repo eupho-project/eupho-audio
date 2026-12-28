@@ -25,7 +25,7 @@ python3.14 -BS -m unittest -v
 
 | 位置 | 内容 |
 |---|---|
-| [包清单](package.toml) · [公共任务协议](modules/common/main.py) | `eupho.processor` 2.0 的 `describe`、`start` 与 `eupho.task_context` 4.0 回调 |
+| [包清单](package.toml) · [公共任务协议](modules/common/main.py) | `eupho.processor` 2.0 的 `describe`、`start` 与 `eupho.task_context` 回调（环境音 4.0，ASR 4.1） |
 | [推理进程](modules/ambient/worker.py) · [PANNs](modules/ambient/panns.py) · [前向计算](modules/ambient/cnn14.py) | 每次任务独立加载权重，见[真实模型验收](docs/testing.md#真实-panns-推理) |
 | [环境音处理](modules/ambient/processor.py) · [能力描述](modules/ambient/description.json) | 个人设置、逐窗事件检测、候选记录 |
 | [原件流](modules/common/source.py) · [解码](modules/common/decoder.py) | Tenon Pipe 单次接收、长度与摘要核验、AAC-LC / PCM16 WAV 转单声道 PCM |
@@ -48,7 +48,9 @@ python3.14 -BS -m unittest -v
 
 模型推理窗口最多 30 秒，尽量从低能量处切开，不漏读或重复采样。优先逐句记录；同一时间段内的多句话按实际停顿尝试细分，证据不足时保留原段，不按字数猜测时间。长句可能在窗边界断开，不跨原件合并。每个非静音窗口只推理一次，不缩窗重算。纯零 PCM 和正常无文字窗口算成功，产生零条记录。生成超限、时间戳非法、格式损坏、疑似循环或单窗推理中断时丢弃整窗，继续后续窗口，保留原始时间。重复检测是启发式判断，不修改文字，不能保证区分所有真实重复和模型退化。
 
-**过渡期：任务成功不保证时间范围完整。** 只要有一个正常窗口（包括无文字），就通过现有 `complete` 提交其余有效记录，Core 暂显示 `succeeded`。失败窗口的范围和原因只用于本次内存判定，不写入业务记录。全部窗口失败则 `fail`。输入校验、任务绑定、整体超时、结果限额或回执出错仍走原任务级规则，不能发布未核验的前缀。显式部分成功和缺口查询跟踪 [Server #166](https://github.com/eupho-project/eupho-server/issues/166)。
+**ASR 按窗口报告覆盖情况。** 全部正常时仍用 `complete({handle, size, sha256})`；全部失败时用 `fail`，不提交记录。正常和失败窗口并存时，只提交正常窗口的记录，在 `complete` 中附上 `coverage`，即使正常窗口全是静音、没有记录，也属于部分成功。缺口按原件起点计时，只报告区间和固定原因码，不写入 `speech` 记录。详见[部分成功验收](docs/testing.md#单窗口失败与部分成功)。
+
+输入校验、任务绑定、整体超时、结果限额和传输或回执错误仍按任务级规则处理，不能把未核验的前缀当作部分成功发布。
 
 ## 一条环境音事件如何产生
 
@@ -60,9 +62,9 @@ AudioSet 527 类各自按 10 ms 网格过滤。模型将较粗的预测做最近
 
 ## 包与身份
 
-按 [Eupho Package 模板](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)组织。`eupho.audio` 0.4.0 保留原环境音模块身份、设置、记录格式和 `eupho.processor` 2.0，原件传输只支持 `eupho.task_context` 4.0 和 Tenon Pipe。升级后新模块需单独启用并批准服务许可，用户另行授权录音输入，不补扫历史。
+按 [Eupho Package 模板](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)组织。`eupho.audio` 0.5.0 中两个模块均提供 `eupho.processor` 2.0。环境音 0.4.0 仍要求 `eupho.task_context` 4.0，身份、设置和记录格式不变。**ASR 0.2.0 必须绑定 4.1**，即使是全窗成功也不降级到 4.0。升级前先确认 Core 提供对应版本，并核准服务许可。两个模块需独立启用，用户另行授权录音输入，不补扫历史。
 
-使用[支持 Pipe 的 Tenon](https://github.com/eupho-project/tenon-host/blob/96370915c357f82a95ceff36e7044dec2296bc99/docs/protocol/pipe.md) 和 Eupho Core 0.15.0。两端都须声明 `pipe = true`，无需独立 Pipe 许可。安装本包后，管理员批准服务许可，用户授权录音输入范围。
+使用[支持 Pipe 的 Tenon](https://github.com/eupho-project/tenon-host/blob/96370915c357f82a95ceff36e7044dec2296bc99/docs/protocol/pipe.md)。两端都须声明 `pipe = true`，无需独立 Pipe 许可。
 
 模块只接受 `eupho.core.main` 的调用。环境音使用领取时的设置快照。确认接手后，在任务反向绑定上创建 `receive` 管道，调用一次 `open({handle, pipe_id})`。仅在收到与任务声明相符的 `{size}` 后分块读取，校验长度与 EOF，计算 SHA-256。回执不明时关闭本地端点并尽力撤回，不重开、不降级。
 

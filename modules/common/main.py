@@ -7,7 +7,7 @@ import tomllib
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -15,10 +15,13 @@ from typing import IO, Any, ClassVar, cast
 
 from .decoder import InvalidAudio, decode
 from .pcm import MAX_INPUT
+from .result import InferenceResult
 from .source import receive_source
 
 type Frame = dict[str, Any]
-type Inference = Callable[[IO[bytes], int, datetime, Path], Awaitable[list[Frame]]]
+type Inference = Callable[
+    [IO[bytes], int, datetime, Path, timedelta], Awaitable[InferenceResult]
+]
 ROOT = Path(__file__).resolve().parents[2]
 CORE = "eupho.core.main"
 INPUT = {
@@ -56,6 +59,7 @@ def _time(value: object) -> datetime:
 
 class Processor(ABC):
     module: ClassVar[Path]
+    context_version: ClassVar[str]
 
     def __init__(self, link: Any):
         self.link = link
@@ -82,7 +86,7 @@ class Processor(ABC):
         """接手前校验模块专属参数，返回仅供本次任务使用的推理入口。"""
 
     def binding(self) -> str | None:
-        return self.link.select("eupho.task_context", CORE, "4.0")
+        return self.link.select("eupho.task_context", CORE, self.context_version)
 
     async def invoke(self, _: int, params: Frame) -> Frame:
         args = as_object(params.get("arguments"))
@@ -208,13 +212,19 @@ class Processor(ABC):
             scratch = Path(self.link.resources["runtime"])
             with TemporaryFile(dir=scratch) as raw, TemporaryFile(dir=scratch) as pcm:
                 digest = await receive(size, raw)
-                frames = await decode(raw, source["media_type"], size, pcm, end - start)
+                span = end - start
+                frames = await decode(raw, source["media_type"], size, pcm, span)
                 if binding != self.binding():
                     raise Interrupted
-                records = await infer(pcm, frames, start, scratch)
-            for record in records:
+                result = await infer(pcm, frames, start, scratch, span)
+            receipt: Frame = {"size": size, "sha256": digest}
+            if result.coverage is not None:
+                if self.context_version != "4.1":
+                    raise ValueError("unsupported partial result")
+                receipt["coverage"] = result.coverage
+            for record in result.records:
                 await call("emit", {"record": record})
-            return {"size": size, "sha256": digest}
+            return receipt
 
         # 终态只发一次，放在异常处理之外，回执丢失时不能再补发另一种终态。
         if args["input"]["file_size_bytes"] > MAX_INPUT:
