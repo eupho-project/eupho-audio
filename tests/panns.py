@@ -12,10 +12,10 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from unittest.mock import patch
 
 from modules.ambient import panns
-from modules.ambient.decoder import BIN
-from modules.ambient.pcm import RATE
 from modules.ambient.prepare import LABELS, WEIGHTS, asset_path, models, verify
 from modules.ambient.processor import STEP, TICK
+from modules.common.decoder import BIN
+from modules.common.pcm import RATE
 from tests.audio import encode, tone
 from tools.build_decoder import verify as verify_binary
 

@@ -1,6 +1,6 @@
-# 环境音交付与验收
+# Eupho Audio 交付与验收
 
-[首页](../README.md) · [CI](../.github/workflows/check.yml) · [模板](https://github.com/eupho-project/eupho-package-template/tree/206fdcf67de8098f6f4e7e5ea2e4279726a41fc0)
+[首页](../README.md) · [CI](../.github/workflows/check.yml) · [模板](https://github.com/eupho-project/eupho-package-template/tree/db409b1af1ca0f43c61317741db582f3a5c0a7dc)
 
 ## 离线测试
 
@@ -45,7 +45,7 @@ ROOT="$WORK/runtime"
 "$TENON" --root "$ROOT" status
 ```
 
-安装时不执行模块。只有实际启动或显式预热 `ambient` 才准备环境音依赖。`--ref` 固定完整提交时不会自动跟随分支。本指南只使用全新隔离实例，不涉及 Core 数据迁移或授权继承。仅将同名 `eupho.audio` 目录包换到 Git 来源时，使用显式 `upgrade --git`，不是直接 `--tracked`；变更须先停宿主、核查存储兼容性、备份、独立复核新来源及指纹，并同步实例的来源审批策略。详见 [Tenon 交付与升级](https://github.com/eupho-project/tenon-host/blob/96370915c357f82a95ceff36e7044dec2296bc99/docs/developer/delivery.md)。
+安装时不执行模块。仅为实际启动或显式预热的模块准备依赖。`--ref` 固定完整提交时不会自动跟随分支。本指南只使用全新隔离实例，不涉及 Core 数据迁移或授权继承。仅将同名 `eupho.audio` 目录包换到 Git 来源时，使用显式 `upgrade --git`，不是直接 `--tracked`；变更须先停宿主、核查存储兼容性、备份、独立复核新来源及指纹，并同步实例的来源审批策略。详见 [Tenon 交付与升级](https://github.com/eupho-project/tenon-host/blob/96370915c357f82a95ceff36e7044dec2296bc99/docs/developer/delivery.md)。
 
 ## 模块预热
 
@@ -70,6 +70,20 @@ PKG=$1
 
 `--sources` 只改变两项模型资源来源，缺失或损坏不回退联网；Python、Git SDK 和 wheel 的冷缓存仍需要网络。启动器先离线同步依赖，失败才按同一份锁在线获取。如果宿主只报告 `broken pipe` 或启动超时，请先在已停止的隔离根执行前述 `--prewarm`，从 stderr 区分 Git、Python、wheel 和模型下载失败。保留已验证的缓存，修复网络后重试，不要修改校验值。预热完成后，在同一机器同一目录断网重启，确认没有再次下载、模型文件未重写，且初始化帧和 `describe` 正常。
 
+### ASR 预热与验收
+
+控制入口使用 3.14.8；另以 uv 和 [NPU 锁](../modules/asr/npu/uv.lock) 准备 Python 3.12.13、PyTorch 2.10.0、torch-npu 2.10.0 和 Transformers 5.14.1。仅在 Linux ARM64 的独立缓存下运行。先确认管理员已经配置 CANN 9.0.0、驱动、单个可见的 910B3 及设备权限。若实际资源不足，请勿停止其他工作负载腾出空间。准备不启动推理子进程，首次启用时须有至少 8 GiB 空闲设备内存；进程设置 14% 的 PyTorch NPU 分配器上限，不是整机资源保证。
+
+```sh
+ASR_CACHE="$ROOT/cache/eupho.audio.asr"
+mkdir -p -m 700 "$ASR_CACHE"
+(cd "$PKG" && TENON_MODULE_CACHE="$ASR_CACHE" ./launch asr --prewarm)
+```
+
+[模型清单](../modules/asr/assets.json)锁定上游修订、16 个文件的大小和摘要，使用原始 BF16 safetensors，**包括会被 Transformers 执行的三个 Python 文件**。批准程序前须审核模型代码和来源，不信任任意同名文件。模型目录约 1.8 GB；启动时复查完整集合和摘要，在私有临时目录内离线加载。若预先有完整同版本快照，可在预热命令末尾加 `--sources /绝对路径/模型目录`，不是指定环境音资源。必须保留独立缓存，不能将两个解释器的虚拟环境直接复制到不同路径。
+
+[ASR 回归](../tests/test_asr.py)使用替身验证时间范围、短答、空段、截断、错误响应、取消清理和常驻复用；[任务回归](../tests/test_asr_module.py)验证初始化、无设置和换绑。ARM64 CI 还检查 NPU 依赖锁及 3.12 入口导入，不接入设备或下载模型。
+
 ## 真实 PANNs 推理
 
 在声音仓库源码根单独执行；使用上述已预热环境。仅显式运行，不在常规 CI 下载权重。测试脚本仅合成非私人音频。
@@ -82,7 +96,7 @@ PKG=$1
 
 ## 官方 Core 验收
 
-按[官方指南](https://github.com/eupho-project/eupho-server/blob/dev/docs/developer/testing.md)准备受信 Core 源码、Tenon 和私有 PostgreSQL 的运行依赖。指南链接指向开发分支，不是版本锁；请核对本地 Core 0.15.0 的配套指南与实际修订。`eupho_check` 接受本地目录，不是 Git 来源管理器。指定与待验提交相同的干净源码树，使用它自己的检查指纹。动态检查会新建临时运行根，不复用上面的预热环境，目标模块可能重新下载依赖与模型。`--timeout` 是任务等待时间，不延长冷启动期限。
+按[官方指南](https://github.com/eupho-project/eupho-server/blob/e026a84a6f802240b1df9eccd11778f7bdef5ee1/docs/developer/testing.md)准备受信 Core 源码、Tenon 和私有 PostgreSQL 的运行依赖。请核对本地 Core 0.15.0 的配套指南与实际修订。`eupho_check` 接受本地目录，不是 Git 来源管理器。指定与待验提交相同的干净源码树，使用它自己的检查指纹。动态检查会新建临时运行根，不复用上面的预热环境，目标模块可能重新下载依赖与模型。`--timeout` 是任务等待时间，不延长冷启动期限。
 
 ```sh
 SRC=$PWD
@@ -95,3 +109,16 @@ uv run --directory "$EUPHO_SRC" --locked python -m tools.eupho_check processor "
 ```
 
 确认有一条结果。验收后核实临时进程和实例已退出，再清理测试目录。合成事件不证明真实识别质量、吞吐指标、ARM64 实机或线上升级通过。
+
+
+ASR 另在有昇腾设备的隔离测试主机上运行。沿用上面的 `WORK`、`SRC`、`TENON` 和审批指纹；仅用具备 `flite` 的测试机 FFmpeg 合成输入。以下脚本不读取任何既有录音。
+
+```sh
+ffmpeg -nostdin -v error -f lavfi -i 'flite=text=What time should we meet tomorrow:voice=rms' -ar 16000 -ac 1 "$WORK/question.wav"
+ms=$(python3.14 -BS -c 'import sys,wave; w=wave.open(sys.argv[1]);print(round(w.getnframes()*1000/w.getframerate()))' "$WORK/question.wav")
+uv run --directory "$EUPHO_SRC" --locked python -m tools.eupho_check processor "$SRC" \
+    --module eupho.audio.asr --tenon "$TENON" --approve "${DIR_FP:?已核准指纹}" \
+    --input "$WORK/question.wav" --type audio --media-type audio/wav --duration-ms "$ms" --timeout 180
+```
+
+`eupho_check` 不核对识别文本。进一步在独立预热实例逐项核验：两个测试账号分别只授权一个处理器；未授权、撤权及重传不新增任务；语音和静音连续发送，检查句首尾、空 `speaker`、模型版本、无跨任务内容；重启后核对历史；关闭时确认 worker 退出。模型和持久记录不得进入仓库或 CI 日志。

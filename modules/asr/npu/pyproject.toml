@@ -1,0 +1,18 @@
+[project]
+name = "eupho-moss-npu"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.10.0",
+    "torch-npu==2.10.0",
+    "transformers==5.14.1",
+    "numpy==1.26.4",
+    "safetensors==0.8.0",
+    "packaging",
+    "pyyaml",
+    "setuptools<82",
+    "psutil",
+]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'aarch64'"]

@@ -11,9 +11,10 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import IO, Any
 
+from modules.common.decoder import BIN, decode
+from modules.common.pcm import RATE
+
 from .cnn14 import framewise
-from .decoder import BIN, decode
-from .pcm import RATE
 from .prepare import LABELS, WEIGHTS, asset_path, models, verify
 from .processor import STEP, TICK, Model, process
 

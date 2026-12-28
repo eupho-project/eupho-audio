@@ -11,9 +11,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from modules.ambient.decoder import InvalidAudio, decode
-from modules.ambient.pcm import RATE
 from modules.ambient.processor import Model, process
+from modules.common.decoder import InvalidAudio, decode
+from modules.common.pcm import RATE
 from tools.build_decoder import verify as verify_binary
 
 

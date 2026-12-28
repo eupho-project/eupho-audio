@@ -3,12 +3,12 @@
 set -eu
 umask 077
 export PATH=/usr/local/bin:/usr/bin:/bin
-case "${1-}" in ambient) module=ambient ;; *) echo 'expected ambient' >&2; exit 2 ;; esac
+case "${1-}" in ambient|asr) module=$1 ;; *) echo 'expected ambient or asr' >&2; exit 2 ;; esac
 shift
 case "$#:${1-}" in
     0:|1:--prewarm) ;;
     3:--prewarm) [ "$2" = --sources ] && [ -d "$3" ] || exit 2 ;;
-    *) echo 'usage: ./launch ambient [--prewarm [--sources DIR]]' >&2; exit 2 ;;
+    *) echo 'usage: ./launch {ambient|asr} [--prewarm [--sources DIR]]' >&2; exit 2 ;;
 esac
 cache=${TENON_MODULE_CACHE:?expected a private TENON_MODULE_CACHE}
 case "$cache" in /*) ;; *) exit 2 ;; esac
@@ -27,12 +27,15 @@ export PYTHONDONTWRITEBYTECODE=1
     case "$(stat -c %a "$cache")" in 700) ;; *) echo 'expected mode 0700 for module cache' >&2; exit 2 ;; esac
     case "$cache/" in "$PWD/"*) echo 'cache must be outside the package' >&2; exit 2 ;; esac
     case "$PWD/" in "$cache/"*) echo 'package must be outside the cache' >&2; exit 2 ;; esac
-    for entry in prepare.lock home uv-cache python venv models; do
+    for entry in prepare.lock home uv-cache python venv npu-venv models; do
         [ ! -L "$cache/$entry" ] || exit 2
     done
     [ "$(uname -s)" = Linux ] || exit 2
     arch=$(uname -m)
     case "$arch" in aarch64|x86_64) ;; *) echo 'unsupported CPU' >&2; exit 2 ;; esac
+    if [[ $module == asr && ( $arch != aarch64 || ! -d /usr/local/Ascend/cann ) ]]; then
+        echo 'asr requires Linux aarch64 and Ascend CANN' >&2; exit 2
+    fi
     name=uv-$arch-unknown-linux-musl
     vendor=$PWD/vendor/uv
     uv=$cache/uv-0.13.6-$arch
@@ -59,6 +62,13 @@ export PYTHONDONTWRITEBYTECODE=1
     # 即使环境已安装，在线解析也可能刷新过期的跨架构 wheel 元数据。
     # 先离线同步；首次准备或缺包时再按同一份锁获取依赖。
     if ! sync_env --offline 2>/dev/null; then sync_env; fi
+    if [[ $module == asr ]]; then
+        npu_sync() {
+            UV_PROJECT_ENVIRONMENT="$cache/npu-venv" "$uv" sync --no-config --locked \
+                --managed-python --no-install-project --project modules/asr/npu --python 3.12.13 "$@"
+        }
+        if ! npu_sync --offline 2>/dev/null; then npu_sync; fi
+    fi
     if [ "$#" = 3 ]; then
         "$UV_PROJECT_ENVIRONMENT/bin/python" -IB "modules/$module/prepare.py" --sources "$3"
     else

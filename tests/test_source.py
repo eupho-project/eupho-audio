@@ -6,8 +6,8 @@ import io
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import Mock, patch
 
-from modules.ambient import source
-from modules.ambient.pcm import MAX_INPUT
+from modules.common import source
+from modules.common.pcm import MAX_INPUT
 
 
 class InputStreamTests(IsolatedAsyncioTestCase):
