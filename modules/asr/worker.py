@@ -18,6 +18,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from modules.asr import moss, processor
+from modules.asr.quality import Reason, WindowError
 
 _HEADER = struct.Struct("!16sI")
 _READY = b"MOSS/1\n"
@@ -69,8 +70,8 @@ def _step(stream: BinaryIO, model: moss.Moss) -> bool:
         raise EOFError
     try:
         data = b"T" + model.transcribe(pcm).encode()
-    except moss.Incomplete:
-        data = b"I"
+    except WindowError as exc:
+        data = b"F" + exc.reason.value.encode("ascii")
     if len(data) > _LIMIT:
         raise ValueError("oversized generation")
     stream.write(_HEADER.pack(key, len(data)) + data)
@@ -159,11 +160,24 @@ class Worker:
             if key != nonce or not 0 < size <= _LIMIT:
                 raise ValueError("invalid worker response")
             reply = await self._read(size)
-        if reply == b"I":
-            raise processor.Incomplete
+        if reply[:1] == b"F":
+            raise WindowError(Reason(reply[1:].decode("ascii")))
         if reply[:1] != b"T":
             raise ValueError("invalid worker message")
         return reply[1:].decode()
+
+    async def recognize_window(self, pcm: bytes) -> str:
+        # After a crash or timeout only a new window may start a fresh peer.
+        # A failed startup or invalid frame is a task-level failure, not silence.
+        await self.start()
+        try:
+            return await self._request(pcm)
+        except (TimeoutError, ConnectionError, EOFError) as exc:
+            await self.close()
+            reason = (
+                Reason.TIMEOUT if isinstance(exc, TimeoutError) else Reason.INFERENCE
+            )
+            raise WindowError(reason) from None
 
     async def infer(
         self, pcm: IO[bytes], frames: int, start: datetime, scratch: Path
@@ -172,14 +186,14 @@ class Worker:
             raise RuntimeError("busy")
         self.busy = True
         try:
-            await self.start()
-            return await processor.process(pcm, frames, start, self._request)
+            result = await processor.process(pcm, frames, start, self.recognize_window)
         except BaseException:
             # Never reuse an indeterminate response or a cancelled generation.
             await self.close()
             raise
         finally:
             self.busy = False
+        return result.for_core()
 
     async def close(self) -> None:
         # A second cancellation (e.g. a binding change during failure cleanup)

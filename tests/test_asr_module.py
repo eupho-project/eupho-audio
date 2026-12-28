@@ -1,6 +1,7 @@
 """合成管道和替身 Worker：只验证 ASR 模块生命周期、接手和任务隔离。"""
 
 import asyncio
+import hashlib
 import os
 from datetime import datetime
 from pathlib import Path
@@ -10,6 +11,8 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from modules.asr import main as asr
+from modules.asr.quality import Reason, WindowError
+from modules.asr.worker import Worker
 from modules.common import main
 from modules.common.pcm import RATE
 from tests.test_module import INPUT, REQUEST, SETTINGS, Peer
@@ -95,6 +98,47 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
         await self.module.close()
         self.worker.close.assert_awaited_once_with()
         self.worker.infer.assert_not_awaited()
+
+    async def test_partial_success_uses_v4_receipt_and_never_reopens(self) -> None:
+        await self.module.initialize({})
+        service = Worker()
+        self.worker.infer.side_effect = service.infer
+        pcm = b"\1\2" * (RATE * 65)
+
+        async def decode(*args: Any) -> int:
+            args[3].write(pcm)
+            return len(pcm) // 2
+
+        valid = "[0][S01]ok[1]"
+        bad = WindowError(Reason.TOKEN_LIMIT)
+        for replies, expected in (
+            ([valid, bad, valid], ["open", "emit", "emit", "complete"]),
+            ([bad, "", bad], ["open", "complete"]),
+            ([bad, bad, bad], ["open", "fail"]),
+        ):
+            self.peer.calls.clear()
+            self.peer.create_pipe.reset_mock()
+            request = AsyncMock(side_effect=replies)
+            with (
+                patch.object(main, "decode", decode),
+                patch.object(service, "start", AsyncMock()),
+                patch.object(service, "_request", request),
+            ):
+                with patch.dict(INPUT, ended_at="2026-01-01T00:01:05Z"):
+                    await self.start("synthetic")
+                await self.finish()
+            self.assertEqual(request.await_count, 3)
+            self.peer.create_pipe.assert_awaited_once()
+            self.assertEqual([m for m, _ in self.peer.calls], expected)
+            if expected[-1] == "complete":
+                self.assertEqual(
+                    self.peer.calls[-1][1],
+                    {
+                        "handle": "synthetic",
+                        "size": 10,
+                        "sha256": hashlib.sha256(b"0123456789").hexdigest(),
+                    },
+                )
 
     async def test_new_handle_after_inference_failure(self) -> None:
         await self.module.initialize({})
