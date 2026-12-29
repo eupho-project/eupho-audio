@@ -24,7 +24,7 @@ SECOND = b"\x01\x02" * RATE
 class SpeechTests(IsolatedAsyncioTestCase):
     async def test_record_shape_timing_and_oral_text(self) -> None:
         model = AsyncMock(
-            return_value="[0.00][S01]嗯。[0.15][0.18][S02]我，我想说，\nhello！[1.00]"
+            return_value=["[0.00][S01]嗯。[0.15][0.18][S02]我，我想说，\nhello！[1.00]"]
         )
         result = await processor.process(io.BytesIO(SECOND), RATE, ORIGIN, model)
         rows = result.records
@@ -47,7 +47,7 @@ class SpeechTests(IsolatedAsyncioTestCase):
             self.assertNotIn("[S", json.dumps(row))
 
     async def test_silence_and_tail(self) -> None:
-        model = AsyncMock(return_value="")
+        model = AsyncMock(return_value=[""])
         result = await processor.process(
             io.BytesIO(bytes(2 * RATE)), RATE, ORIGIN, model
         )
@@ -61,17 +61,19 @@ class SpeechTests(IsolatedAsyncioTestCase):
         )
         model.assert_awaited_once()
         assert model.await_args is not None
-        self.assertTrue(model.await_args.args[0].endswith(SECOND[:1600]))
+        self.assertTrue(model.await_args.args[0][0].endswith(SECOND[:1600]))
 
     async def test_failed_tail_and_limits_never_return_prefix(self) -> None:
         data = SECOND * 31
-        model = AsyncMock(side_effect=["[0][S01]ok[1]", RuntimeError("interrupted")])
+        model = AsyncMock(side_effect=[["[0][S01]ok[1]"], RuntimeError("interrupted")])
         with self.assertRaises(RuntimeError):
-            await processor.process(io.BytesIO(data), len(data) // 2, ORIGIN, model)
+            await processor.process(
+                io.BytesIO(data), len(data) // 2, ORIGIN, model, batch_size=1
+            )
         for bad in (SECOND[:-1], SECOND + b"x"):
             with self.assertRaises(ValueError):
                 await processor.process(
-                    io.BytesIO(bad), RATE, ORIGIN, AsyncMock(return_value="")
+                    io.BytesIO(bad), RATE, ORIGIN, AsyncMock(return_value=[""])
                 )
         for bound in ("MAX_RECORDS", "MAX_BYTES"):
             with patch.object(processor, bound, 0), self.assertRaises(ValueError):
@@ -79,21 +81,22 @@ class SpeechTests(IsolatedAsyncioTestCase):
                     io.BytesIO(SECOND),
                     RATE,
                     ORIGIN,
-                    AsyncMock(return_value="[0][S01]ok[1]"),
+                    AsyncMock(return_value=["[0][S01]ok[1]"]),
                 )
 
     async def test_middle_window_discarded_as_a_unit_without_retry(self) -> None:
         pcm = SECOND * 65
         model = AsyncMock(
-            side_effect=[
+            return_value=[
                 "[0][S01]first[1]",
                 "[0][S02]discard this too[1][1][S01]broken[99]",
                 "[0][S03]last[1]",
             ]
         )
         result = await processor.process(io.BytesIO(pcm), len(pcm) // 2, ORIGIN, model)
-        self.assertEqual(model.await_count, 3)
-        self.assertEqual(b"".join(c.args[0] for c in model.await_args_list), pcm)
+        model.assert_awaited_once()
+        assert model.await_args is not None
+        self.assertEqual(b"".join(model.await_args.args[0]), pcm)
         self.assertEqual(
             [w.status for w in result.windows], ["success", "failed", "success"]
         )
@@ -109,25 +112,25 @@ class SpeechTests(IsolatedAsyncioTestCase):
 
     async def test_failure_is_not_silence_and_success_can_be_empty(self) -> None:
         pcm = SECOND * 31
-        model = AsyncMock(side_effect=[WindowError(Reason.TOKEN_LIMIT), ""])
+        model = AsyncMock(return_value=[Reason.TOKEN_LIMIT, ""])
         result = await processor.process(io.BytesIO(pcm), len(pcm) // 2, ORIGIN, model)
         self.assertEqual([w.status for w in result.windows], ["failed", "empty"])
         partial = result.for_core(timedelta(seconds=31))
         self.assertEqual(partial.records, [])
         self.assertIsNotNone(partial.coverage)
-        self.assertEqual(model.await_count, 2)
-        invalid = AsyncMock(return_value="[0][S01]lost")
+        model.assert_awaited_once()
+        invalid = AsyncMock(return_value=["[0][S01]lost"] * 2)
         result = await processor.process(
             io.BytesIO(pcm), len(pcm) // 2, ORIGIN, invalid
         )
         self.assertEqual([w.failure for w in result.windows], [Reason.OUTPUT] * 2)
         with self.assertRaisesRegex(RuntimeError, "all ASR windows failed"):
             result.for_core(timedelta(seconds=31))
-        self.assertEqual(invalid.await_count, 2)
+        invalid.assert_awaited_once()
 
     async def test_silent_success_and_partial_sample_tail(self) -> None:
         pcm = bytes(2 * processor.WINDOW) + SECOND + b"\1\2"
-        model = AsyncMock(side_effect=WindowError(Reason.INFERENCE))
+        model = AsyncMock(return_value=[Reason.INFERENCE])
         result = await processor.process(io.BytesIO(pcm), len(pcm) // 2, ORIGIN, model)
         model.assert_awaited_once()
         self.assertEqual([w.status for w in result.windows], ["empty", "failed"])
@@ -310,14 +313,18 @@ class WorkerTests(IsolatedAsyncioTestCase):
             (EOFError(), Reason.INFERENCE),
         ):
             service = worker.Worker()
-            request = AsyncMock(side_effect=[fault, "[0][S01]tail[1]"])
+            request = AsyncMock(side_effect=[fault, ["[0][S01]tail[1]"]])
             with (
                 patch.object(service, "start", AsyncMock()) as start,
                 patch.object(service, "close", AsyncMock()) as close,
                 patch.object(service, "_request", request),
             ):
                 result = await processor.process(
-                    io.BytesIO(data), len(data) // 2, ORIGIN, service.recognize_window
+                    io.BytesIO(data),
+                    len(data) // 2,
+                    ORIGIN,
+                    service.recognize_batch,
+                    batch_size=1,
                 )
             self.assertEqual(result.windows[0].failure, reason)
             self.assertEqual([row["data"]["text"] for row in result.records], ["tail"])
@@ -337,13 +344,14 @@ class WorkerTests(IsolatedAsyncioTestCase):
             stub = root / "stub.py"
             stub.write_text("""import socket,struct,sys,time
 s=socket.socket(fileno=int(sys.argv[1]))
-s.sendall(b'MOSS/1\\n');h=struct.Struct('!16sI')
-while header:=s.recv(h.size,socket.MSG_WAITALL):
-    k,n=h.unpack(header);data=s.recv(n,socket.MSG_WAITALL)
+s.sendall(b'MOSS/2\\n');h=struct.Struct('!16sI')
+while count:=s.recv(1):
+    assert count == bytes([1])
+    k,n=h.unpack(s.recv(h.size,socket.MSG_WAITALL));data=s.recv(n,socket.MSG_WAITALL)
     if data[0]==2:k=bytes(16)
     if data[0]==3:time.sleep(20)
     reply=b'Ftoken_limit' if data[0]==4 else b'T'
-    s.sendall(h.pack(k,len(reply))+reply)
+    s.sendall(count+h.pack(k,len(reply))+reply)
 """)
             with patch.object(worker, "__file__", str(stub)):
                 service = worker.Worker()

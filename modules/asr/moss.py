@@ -3,10 +3,10 @@
 import sys
 from importlib import import_module
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from modules.asr.prepare import check_snapshot, snapshot
-from modules.asr.processor import check_prefix
+from modules.asr.processor import MAX_BATCH, WINDOW, check_prefix
 from modules.asr.quality import Reason, WindowError, check_token_loop, check_tokens
 
 CANN = Path("/usr/local/Ascend/cann")
@@ -17,34 +17,72 @@ PROMPT = (
 )
 
 
-class _StopOnLoop:
-    """Single-sequence Transformers stopping criterion, local to one window."""
+class Generation(NamedTuple):
+    text: str | None
+    reason: Reason | None
+    tokens: int
 
-    def __init__(self, prompt: int, frames: int, budget: int, eos: int, tokenizer: Any):
-        self.prompt = prompt
-        self.frames = frames
-        self.budget = budget
-        self.eos = eos
-        self.tokenizer = tokenizer
-        self.reason: Reason | None = None
 
-    def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
-        # Shape is host metadata. Never synchronize the NPU on every token.
-        count = input_ids.shape[1] - self.prompt
-        if count % 64 or count >= self.budget:
+class Stops:
+    """Return a per-row stop mask, never truncate other rows on error or EOS."""
+
+    def __init__(self, model: "Moss", width: int, clips: list[bytes]):
+        self.model = model
+        self.width = width
+        self.eos = model.model.generation_config.eos_token_id
+        self.frames = [len(c) // 2 for c in clips]
+        self.budgets = [max(128, 64 + (len(c) + 999) // 1000) for c in clips]
+        self.failures: dict[int, tuple[Reason, int]] = {}
+
+    def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> Any:
+        count = input_ids.shape[1] - self.width
+        if count >= max(self.budgets) or (count % 64 and count not in self.budgets):
             return False
-        tokens: list[int] = input_ids[0, self.prompt :].tolist()
-        if tokens[-1] == self.eos:
-            return False  # Already finished; use the regular final checks.
+        stop = [count >= b or i in self.failures for i, b in enumerate(self.budgets)]
+        if not count % 64 and not all(stop):
+            rows: list[list[int]] = (
+                [input_ids[0, self.width :].tolist()]
+                if len(stop) == 1
+                else input_ids[:, self.width :].tolist()
+            )
+            for i, ids in enumerate(rows):
+                if stop[i] or self.eos in ids:
+                    continue
+                try:
+                    check_token_loop(ids)
+                    check_prefix(
+                        self.model.processor.tokenizer.decode(
+                            ids, skip_special_tokens=True
+                        ),
+                        self.frames[i],
+                    )
+                except WindowError as exc:
+                    self.failures[i] = (exc.reason, count)
+                    stop[i] = True
+        if len(stop) == 1:
+            return stop[0]
+        return (
+            input_ids.new_tensor(stop, dtype=self.model.torch.bool)
+            if any(stop)
+            else False
+        )
+
+    def finish(self, i: int, ids: list[int]) -> Generation:
+        ids = ids[: self.budgets[i]]
+        if self.eos in ids:
+            ids = ids[: ids.index(self.eos) + 1]
+        if i in self.failures:
+            reason, count = self.failures[i]
+            return Generation(None, reason, count)
         try:
-            check_token_loop(tokens)
-            check_prefix(
-                self.tokenizer.decode(tokens, skip_special_tokens=True), self.frames
+            check_tokens(ids, self.eos, self.budgets[i])
+            return Generation(
+                self.model.processor.tokenizer.decode(ids, skip_special_tokens=True),
+                None,
+                len(ids),
             )
         except WindowError as exc:
-            self.reason = exc.reason
-            return True
-        return False
+            return Generation(None, exc.reason, len(ids))
 
 
 class Moss:
@@ -101,30 +139,58 @@ class Moss:
             add_generation_prompt=True,
         )
 
-    def transcribe(self, pcm: bytes) -> str:
+    def transcribe_batch(self, clips: list[bytes]) -> list[Generation]:
+        if not 1 <= len(clips) <= MAX_BATCH or any(
+            not 0 < len(c) <= 2 * WINDOW or len(c) % 2 for c in clips
+        ):
+            raise ValueError("invalid ASR batch")
         torch = self.torch
-        samples = torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32768
+        samples = [
+            torch.frombuffer(bytearray(c), dtype=torch.int16).float() / 32768
+            for c in clips
+        ]
+        single = len(clips) == 1
         inputs = self.processor(
-            text=self.prompt, audio=[samples], return_tensors="pt"
-        ).to("npu:0")
-        budget = max(128, 64 + (len(pcm) + 999) // 1000)
-        prompt = inputs["input_ids"].shape[1]
-        eos = self.model.generation_config.eos_token_id
-        stop = _StopOnLoop(prompt, len(pcm) // 2, budget, eos, self.processor.tokenizer)
+            text=self.prompt if single else [self.prompt] * len(clips),
+            audio=samples,
+            return_tensors="pt",
+        )
+        if not single:
+            if inputs["audio_chunk_mapping"].tolist() != list(range(len(clips))):
+                raise ValueError("expected one audio chunk per row")
+            # The pinned processor right-pads. Align the last real token of each
+            # prompt with the last column used by decoder-only generation.
+            width = inputs["input_ids"].shape[1]
+            for i, n in enumerate(inputs["attention_mask"].sum(1).tolist()):
+                if n < width:
+                    for name in ("input_ids", "attention_mask"):
+                        inputs[name][i] = inputs[name][i].roll(width - n)
+        inputs = inputs.to("npu:0")
+        width = inputs["input_ids"].shape[1]
+        stop = Stops(self, width, clips)
         try:
             ids = self.model.generate(
                 **inputs,
-                max_new_tokens=budget,
+                max_new_tokens=max(stop.budgets),
                 do_sample=False,
                 stopping_criteria=[stop],
             )
-            if stop.reason is not None:
-                raise WindowError(stop.reason)
-            tokens: list[int] = ids[0, prompt:].tolist()
-            check_tokens(tokens, eos, budget)
-            return str(
-                self.processor.tokenizer.decode(tokens, skip_special_tokens=True)
-            )
+            if ids.shape[0] != len(clips):
+                raise ValueError("unexpected batch output size")
+            if single:
+                return [
+                    stop.finish(0, [] if stop.failures else ids[0, width:].tolist())
+                ]
+            return [
+                stop.finish(i, row) for i, row in enumerate(ids[:, width:].tolist())
+            ]
         finally:
             # Some Transformers backends retain the previous call's KV cache.
             cast(dict[str, Any], vars(self.model)).pop("_cache", None)
+
+    def transcribe(self, pcm: bytes) -> str:
+        (result,) = self.transcribe_batch([pcm])
+        if result.reason is not None:
+            raise WindowError(result.reason)
+        assert result.text is not None
+        return result.text
