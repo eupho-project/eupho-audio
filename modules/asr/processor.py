@@ -2,9 +2,10 @@
 
 import json
 import re
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import IO, Any
 
 from modules.asr.quality import Reason, WindowError, check_text
@@ -13,6 +14,7 @@ from modules.common.result import Gap, InferenceResult
 
 MODEL = "moss-transcribe-diarize-e8681d68-bf16-asr-v1"
 WINDOW = RATE * 30
+MAX_BATCH = 16
 HOP = RATE // 100
 MAX_RECORDS = 4096
 MAX_BYTES = 8 << 20
@@ -214,22 +216,44 @@ def parse(raw: str, pcm: bytes) -> list[tuple[int, int, str]]:
     return sorted(rows, key=lambda row: row[0])
 
 
-type Recognize = Callable[[bytes], Awaitable[str]]
+type Recognize = Callable[[list[bytes]], Awaitable[list[str | Reason]]]
+
+
+async def _recognized(
+    pcm: IO[bytes], frames: int, recognize: Recognize, batch_size: int
+) -> AsyncIterator[tuple[int, bytes, str | Reason]]:
+    if type(batch_size) is not int or not 1 <= batch_size <= MAX_BATCH:
+        raise ValueError("invalid ASR batch_size")
+    # The batch never outlives this recording. Digital silence needs no inference
+    # but still occupies its original position and counts as a successful unit.
+    for group in batched(windows(pcm, frames), batch_size):
+        active = {offset: block for offset, block in group if block.strip(b"\0")}
+        replies = await recognize(list(active.values())) if active else []
+        by_offset = dict(zip(active, replies, strict=True))
+        for offset, block in group:
+            yield offset, block, by_offset.get(offset, "")
 
 
 async def process(
-    pcm: IO[bytes], frames: int, start: datetime, recognize: Recognize
+    pcm: IO[bytes],
+    frames: int,
+    start: datetime,
+    recognize: Recognize,
+    *,
+    batch_size: int = MAX_BATCH,
 ) -> Transcript:
     if start.utcoffset() is None:
         raise ValueError("missing capture timezone")
     origin = start.astimezone(UTC)
     result = Transcript()
     size = 0
-    for offset, block in windows(pcm, frames):
+    async for offset, block, reply in _recognized(pcm, frames, recognize, batch_size):
         end = offset + len(block) // 2
         try:
             # Validate the entire window before staging even its first sentence.
-            rows = parse(await recognize(block), block) if block.strip(b"\0") else []
+            if isinstance(reply, Reason):
+                raise WindowError(reply)
+            rows = parse(reply, block)
         except WindowError as exc:
             result.windows.append(Window(offset, end, 0, exc.reason))
             continue

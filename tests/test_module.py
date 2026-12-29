@@ -145,6 +145,25 @@ print(json.dumps([{'omp': os.environ['OMP_NUM_THREADS'], 'settings': settings}])
                 self.assertEqual(os.environ["OMP_NUM_THREADS"], "99")
                 await module.close()
 
+    async def test_static_device_is_cpu_only_and_not_a_personal_setting(self) -> None:
+        module = ambient.Processor(self.peer)
+        config = {"device": "cpu", "cpu_threads": 1}
+        await module.initialize(config)
+        self.assertEqual(module.cpu_threads, 1)
+        self.assertEqual(config, {"device": "cpu", "cpu_threads": 1})
+        self.assertNotIn("device", module.description["settings"]["properties"])
+        with self.assertRaises(ValueError):
+            module.inference({"settings": SETTINGS | {"device": "cpu"}})
+        await module.close()
+        for device in ("npu", "cuda", "cpu:0", "CPU", "", False, None):
+            with (
+                self.subTest(device=device),
+                self.assertRaisesRegex(ValueError, "device"),
+            ):
+                await ambient.Processor(self.peer).initialize({"device": device})
+        with self.assertRaisesRegex(ValueError, "invalid deployment"):
+            await ambient.Processor(self.peer).initialize({"batch_size": 16})
+
     async def test_invalid_deployment_rejected_before_admission(self) -> None:
         with patch.object(os, "sched_getaffinity", return_value={1, 3}):
             invalid: tuple[object, ...] = (

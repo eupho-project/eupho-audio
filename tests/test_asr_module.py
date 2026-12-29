@@ -11,7 +11,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from modules.asr import main as asr
-from modules.asr.quality import Reason, WindowError
+from modules.asr.quality import Reason
 from modules.asr.worker import Worker
 from modules.common import main
 from modules.common.pcm import RATE
@@ -48,7 +48,7 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
     async def test_no_settings_and_explicit_worker_lifetime(self) -> None:
         self.factory.assert_not_called()
         await self.module.initialize({})
-        self.factory.assert_called_once_with()
+        self.factory.assert_called_once_with(batch_size=16)
         self.worker.start.assert_awaited_once_with()
         describe = REQUEST | {"method": "describe", "arguments": {}}
         self.assertNotIn("settings", await self.module.invoke(1, describe))
@@ -93,6 +93,35 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
         await run.await_args.kwargs["close"]()
         self.worker.close.assert_awaited_once_with()
 
+    async def test_static_npu_and_batch_size(self) -> None:
+        for size in (1, 2, 4, 7, 8, 16):
+            with self.subTest(size=size):
+                module = asr.Processor(self.peer)
+                config = {"batch_size": size, "device": "npu"}
+                await module.initialize(config)
+                self.factory.assert_called_with(batch_size=size)
+                self.assertEqual(config, {"batch_size": size, "device": "npu"})
+                for key, value in config.items():
+                    with self.assertRaises(ValueError):
+                        module.inference({key: value})
+                await module.close()
+
+    async def test_invalid_deployment_never_starts_model(self) -> None:
+        invalid: tuple[object, ...] = (True, False, 0, -1, 17, 2.0, "16", None)
+        for value in invalid:
+            with (
+                self.subTest(size=value),
+                self.assertRaisesRegex(ValueError, "batch_size"),
+            ):
+                await self.module.initialize({"batch_size": value})
+        for device in ("cpu", "cuda", "npu:0", "NPU", "", True, None):
+            with (
+                self.subTest(device=device),
+                self.assertRaisesRegex(ValueError, "device"),
+            ):
+                await self.module.initialize({"device": device})
+        self.factory.assert_not_called()
+
     async def test_ambient_cpu_threads_are_not_asr_configuration(self) -> None:
         with self.assertRaisesRegex(ValueError, "invalid deployment"):
             await self.module.initialize({"cpu_threads": 1})
@@ -118,7 +147,7 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
         self.worker.close.assert_awaited_once_with()
         self.worker.infer.assert_not_awaited()
 
-    async def run_windows(self, replies: list[str | Exception]) -> list[str]:
+    async def run_windows(self, replies: list[str | Reason | ValueError]) -> list[str]:
         service = Worker()
         self.worker.infer.side_effect = service.infer
         pcm = b"\1\2" * (RATE * 65)
@@ -129,7 +158,8 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
 
         self.peer.calls.clear()
         self.peer.create_pipe.reset_mock()
-        request = AsyncMock(side_effect=replies)
+        error = next((v for v in replies if isinstance(v, ValueError)), None)
+        request = AsyncMock(return_value=replies, side_effect=error)
         with (
             patch.object(main, "decode", decode),
             patch.object(service, "start", AsyncMock()),
@@ -138,14 +168,16 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
         ):
             await self.start("synthetic")
             await self.finish()
-        self.assertEqual(request.await_count, len(replies))
+        request.assert_awaited_once()
+        assert request.await_args is not None
+        self.assertEqual(len(request.await_args.args[0]), len(replies))
         self.peer.create_pipe.assert_awaited_once()
         return [m for m, _ in self.peer.calls]
 
     async def test_window_outcomes_and_exact_receipts(self) -> None:
         await self.module.initialize({})
         valid = "[0][S01]ok[1]"
-        bad = WindowError(Reason.TOKEN_LIMIT)
+        bad = Reason.TOKEN_LIMIT
         receipt = {
             "handle": "synthetic",
             "size": 10,
@@ -204,7 +236,7 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
     async def test_partial_does_not_relax_receipts_or_worker_protocol(self) -> None:
         await self.module.initialize({})
         valid = "[0][S01]ok[1]"
-        bad = WindowError(Reason.TOKEN_LIMIT)
+        bad = Reason.TOKEN_LIMIT
         self.peer.bad_ack = "complete"
         self.assertEqual(
             await self.run_windows([valid, bad, ""]), ["open", "emit", "complete"]
@@ -278,4 +310,4 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
         )
         self.peer.create_pipe.assert_awaited_with("binding-2", "receive")
         self.assertEqual(self.worker.infer.await_count, 2)
-        self.factory.assert_called_once_with()
+        self.factory.assert_called_once_with(batch_size=16)

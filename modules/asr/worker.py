@@ -18,11 +18,11 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from modules.asr import moss, processor
-from modules.asr.quality import Reason, WindowError
+from modules.asr.quality import Reason
 from modules.common.result import InferenceResult
 
 _HEADER = struct.Struct("!16sI")
-_READY = b"MOSS/1\n"
+_READY = b"MOSS/2\n"
 _LIMIT = 256 * 1024
 
 
@@ -60,22 +60,37 @@ def environment(cache: Path, scratch: Path) -> dict[str, str]:
 
 
 def _step(stream: BinaryIO, model: moss.Moss) -> bool:
-    header = stream.read(_HEADER.size)
-    if not header:
+    count = stream.read(1)
+    if not count:
         return False
-    key, size = _HEADER.unpack(header)
-    if not 0 < size <= 2 * processor.WINDOW or size % 2:
-        raise ValueError("invalid PCM request")
-    pcm = stream.read(size)
-    if len(pcm) != size:
-        raise EOFError
-    try:
-        data = b"T" + model.transcribe(pcm).encode()
-    except WindowError as exc:
-        data = b"F" + exc.reason.value.encode("ascii")
-    if len(data) > _LIMIT:
-        raise ValueError("oversized generation")
-    stream.write(_HEADER.pack(key, len(data)) + data)
+    if not 1 <= count[0] <= processor.MAX_BATCH:
+        raise ValueError("invalid batch size")
+    keys: list[bytes] = []
+    clips: list[bytes] = []
+    for _ in range(count[0]):
+        key, size = _HEADER.unpack(stream.read(_HEADER.size))
+        if key in keys or not 0 < size <= 2 * processor.WINDOW or size % 2:
+            raise ValueError("invalid PCM request")
+        pcm = stream.read(size)
+        if len(pcm) != size:
+            raise EOFError
+        keys.append(key)
+        clips.append(pcm)
+
+    results = model.transcribe_batch(clips)
+    if len(results) != len(keys):
+        raise ValueError("wrong generation count")
+    stream.write(count)
+    for key, result in zip(keys, results, strict=True):
+        if result.reason is not None:
+            data = b"F" + result.reason.value.encode("ascii")
+        elif result.text is not None:
+            data = b"T" + result.text.encode()
+        else:
+            raise ValueError("missing generation")
+        if len(data) > _LIMIT:
+            raise ValueError("oversized generation")
+        stream.write(_HEADER.pack(key, len(data)) + data)
     stream.flush()
     return True
 
@@ -92,7 +107,10 @@ def run(fd: int, parent: int) -> None:
 
 
 class Worker:
-    def __init__(self) -> None:
+    def __init__(self, *, batch_size: int = processor.MAX_BATCH) -> None:
+        if type(batch_size) is not int or not 1 <= batch_size <= processor.MAX_BATCH:
+            raise ValueError("invalid ASR batch_size")
+        self.batch_size = batch_size
         self.child: asyncio.subprocess.Process | None = None
         self.channel: socket.socket | None = None
         self.work: TemporaryDirectory[str] | None = None
@@ -145,40 +163,55 @@ class Worker:
             await self.close()
             raise
 
-    async def _request(self, pcm: bytes) -> str:
+    async def _request(self, clips: list[bytes]) -> list[str | Reason]:
+        channel = self.channel
         if (
-            self.channel is None
-            or not 0 < len(pcm) <= 2 * processor.WINDOW
-            or len(pcm) % 2
+            channel is None
+            or not 1 <= len(clips) <= self.batch_size
+            or any(
+                not 0 < len(pcm) <= 2 * processor.WINDOW or len(pcm) % 2
+                for pcm in clips
+            )
         ):
             raise ValueError("invalid worker request")
-        nonce = secrets.token_bytes(16)
-        async with asyncio.timeout(120):
-            await asyncio.get_running_loop().sock_sendall(
-                self.channel, _HEADER.pack(nonce, len(pcm)) + pcm
-            )
-            key, size = _HEADER.unpack(await self._read(_HEADER.size))
-            if key != nonce or not 0 < size <= _LIMIT:
-                raise ValueError("invalid worker response")
-            reply = await self._read(size)
-        if reply[:1] == b"F":
-            raise WindowError(Reason(reply[1:].decode("ascii")))
-        if reply[:1] != b"T":
-            raise ValueError("invalid worker message")
-        return reply[1:].decode()
+        loop = asyncio.get_running_loop()
+        keys = [secrets.token_bytes(16) for _ in clips]
+        count = bytes([len(clips)])
+        results: list[str | Reason] = []
+        # One generation runs until the slowest row finishes. The task's outer
+        # deadline still takes precedence, including during cancellation.
+        async with asyncio.timeout(120 if len(clips) == 1 else 240):
+            await loop.sock_sendall(channel, count)
+            for key, pcm in zip(keys, clips, strict=True):
+                await loop.sock_sendall(channel, _HEADER.pack(key, len(pcm)) + pcm)
+            if await self._read(1) != count:
+                raise ValueError("invalid worker batch count")
+            for expected in keys:
+                key, size = _HEADER.unpack(await self._read(_HEADER.size))
+                if key != expected or not 0 < size <= _LIMIT:
+                    raise ValueError("invalid worker response")
+                reply = await self._read(size)
+                if reply[:1] == b"F":
+                    results.append(Reason(reply[1:].decode("ascii")))
+                elif reply[:1] == b"T":
+                    results.append(reply[1:].decode())
+                else:
+                    raise ValueError("invalid worker message")
+        return results
 
-    async def recognize_window(self, pcm: bytes) -> str:
-        # After a crash or timeout only a new window may start a fresh peer.
+    async def recognize_batch(self, clips: list[bytes]) -> list[str | Reason]:
         # A failed startup or invalid frame is a task-level failure, not silence.
         await self.start()
         try:
-            return await self._request(pcm)
+            return await self._request(clips)
         except (TimeoutError, ConnectionError, EOFError) as exc:
+            # No complete, verified reply: mark every submitted row, never replay
+            # the batch. A subsequent batch gets a fresh process.
             await self.close()
             reason = (
                 Reason.TIMEOUT if isinstance(exc, TimeoutError) else Reason.INFERENCE
             )
-            raise WindowError(reason) from None
+            return [reason] * len(clips)
 
     async def infer(
         self,
@@ -192,7 +225,9 @@ class Worker:
             raise RuntimeError("busy")
         self.busy = True
         try:
-            result = await processor.process(pcm, frames, start, self.recognize_window)
+            result = await processor.process(
+                pcm, frames, start, self.recognize_batch, batch_size=self.batch_size
+            )
         except BaseException:
             # Never reuse an indeterminate response or a cancelled generation.
             await self.close()

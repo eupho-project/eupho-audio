@@ -7,6 +7,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from modules.asr.processor import MAX_BATCH
 from modules.asr.worker import Worker
 from modules.common import main as protocol
 
@@ -17,10 +18,16 @@ class Processor(protocol.Processor):
     worker: Worker | None = None
 
     async def initialize(self, config: protocol.Frame) -> None:
-        await super().initialize(config)
+        remaining = config.copy()
+        if remaining.pop("device", "npu") != "npu":
+            raise ValueError("ASR device must be npu")
+        batch_size = remaining.pop("batch_size", MAX_BATCH)
+        if type(batch_size) is not int or not 1 <= batch_size <= MAX_BATCH:
+            raise ValueError("invalid ASR batch_size")
+        await super().initialize(remaining)
         if self.worker is not None or self.closed:
             raise RuntimeError("invalid lifecycle")
-        worker = Worker()
+        worker = Worker(batch_size=batch_size)
         try:
             await worker.start()
             if self.closed:

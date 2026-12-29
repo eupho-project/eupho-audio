@@ -26,6 +26,8 @@ class Processor(protocol.Processor):
             raise RuntimeError("invalid lifecycle")
         available = len(os.sched_getaffinity(0))
         remaining = config.copy()
+        if remaining.pop("device", "cpu") != "cpu":
+            raise ValueError("ambient device must be cpu")
         threads = remaining.pop("cpu_threads", min(16, available))
         if type(threads) is not int or not 1 <= threads <= available:
             raise ValueError("invalid ambient cpu_threads")

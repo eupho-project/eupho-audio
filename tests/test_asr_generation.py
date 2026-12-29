@@ -117,14 +117,18 @@ class GenerationTests(IsolatedAsyncioTestCase):
             "[0][S01]last[1]\0",
         )
 
-        async def recognize(block: bytes) -> str:
-            return model.transcribe(block)
+        async def recognize(blocks: list[bytes]) -> list[str | Reason]:
+            return [
+                r.reason if r.reason is not None else r.text or ""
+                for r in model.transcribe_batch(blocks)
+            ]
 
         result = await processor.process(
             io.BytesIO(SECOND * 65),
             RATE * 65,
             datetime(2026, 1, 1, tzinfo=UTC),
             recognize,
+            batch_size=1,
         )
         self.assertEqual(len(model.lengths), 3)
         self.assertEqual(model.lengths[1], 128)
