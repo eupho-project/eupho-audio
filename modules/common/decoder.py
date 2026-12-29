@@ -14,7 +14,7 @@ from typing import IO, Any
 from .child import LAUNCH_FAILED
 from .pcm import MAX_INPUT, MAX_SECONDS, RATE, duration
 
-DURATION_TOLERANCE_MS = 100
+DURATION_TOLERANCE_MS = 128
 BIN = Path(__file__).resolve().parents[2] / "vendor/decoder" / platform.machine()
 _FLAGS = ("-hide_banner", "-loglevel", "error", "-max_alloc", "16777216")
 _STREAM = "stream=codec_type,codec_name,profile,channels,sample_rate,time_base,start_pts,duration_ts"

@@ -67,9 +67,9 @@ class DecodeTests(IsolatedAsyncioTestCase):
             return frames
 
     async def test_tolerance_inclusive_and_only_trim(self) -> None:
-        for ms, expected in ((1900, 30400), (2000, 32000), (2100, 32000)):
+        for ms, expected in ((1872, 29952), (2000, 32000), (2128, 32000)):
             self.assertEqual(await self.convert(timedelta(milliseconds=ms)), expected)
-        for us in (1899999, 2100001):
+        for us in (1_871_999, 2_128_001):
             with self.assertRaisesRegex(InvalidAudio, "clock mismatch"):
                 await self.convert(timedelta(microseconds=us))
         self.assertEqual(await self.convert(timedelta(microseconds=1999999)), 31999)
@@ -126,6 +126,25 @@ class DecodeTests(IsolatedAsyncioTestCase):
         self.stub("ffprobe", "print('not json')")
         with self.assertRaises(InvalidAudio):
             await self.convert()
+
+    async def test_16khz_aac_with_two_extra_packets_and_no_trim_tag(self) -> None:
+        self.media = "audio/mp4"
+        self.body = b"\x00\x00\x00\x10ftyp" + bytes(8)
+        frames = 32 * 1024
+        track = self.track | {
+            "codec_name": "aac",
+            "profile": "LC",
+            "start_pts": 0,
+            "duration_ts": frames,
+        }
+        packets = [{"pts": n, "duration": 1024} for n in range(0, frames, 1024)]
+        self.probe({"streams": [track], "packets": packets})
+        self.stub("ffmpeg", f"sys.stdout.buffer.write(bytes({2 * frames}))")
+        declared = duration(frames - 2048)
+        self.assertEqual(await self.convert(declared), frames - 2048)
+        self.assertEqual(await self.convert(duration(frames)), frames)
+        with self.assertRaisesRegex(InvalidAudio, "clock mismatch"):
+            await self.convert(declared - timedelta(microseconds=1))
 
     async def test_aac_delay_padding_and_gap(self) -> None:
         self.media = "audio/mp4"

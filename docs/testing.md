@@ -17,7 +17,7 @@ python3.14 -BS -m tests.audio --decoder-bin "$PWD/vendor/decoder/$(uname -m)" --
 ```
 
 - [交付测试](../tests/test_delivery.py)核对启动器、两种架构的可执行文件、uv 归档和解码器源码摘要。[模型资源测试](../tests/test_panns.py)用小文件验证按摘要复用、更新失败保留旧版本、下载中断、损坏与本地导入。
-- [原件流](../tests/test_source.py)和[解码](../tests/test_decoder.py)测试分块接收、长度、EOF、摘要、时长容差、尾部裁剪、只读输入、超时与取消回收。[合成录音回归](../tests/audio.py)还验证多音轨拒绝、20 ms 时间断点、199/200 ms 尾窗和 30 分钟全覆盖。`--quick` 跳过长录音。
+- [原件流](../tests/test_source.py)和[解码](../tests/test_decoder.py)测试分块接收、长度、EOF、摘要、±128 ms 边界及超出 1 µs 时拒绝、历史 AAC 多出 2,048 个 16 kHz 采样时的尾部裁剪、只读输入、超时与取消回收。[合成录音回归](../tests/audio.py)还验证多音轨拒绝、20 ms 时间断点、199/200 ms 尾窗和 30 分钟全覆盖。`--quick` 跳过长录音。
 - [事件检测](../tests/test_ambient.py)将[向量](../tests/ambient.vectors.json)中的 `runs` 展开为 10 ms 分数并对照 `expected_ms`。另验后窗失败和 4096 条 / 8 MiB 限额。[任务测试](../tests/test_module.py)覆盖调用方、个人设置、任务反向绑定创建 `receive` 管道、严格 `open` 回执、撤回、连续派单、换绑和未知回执。
 
 CI 另用与 [SDK 锁](../pyproject.toml) 相同的 Tenon 修订运行[真实 Pipe 读写回归](../tests/pipe.py)。本机已有对应源码时可离线运行，验证超过管道容量的 2 MiB 合成字节、背压、EOF 和摘要；不验证宿主交付或 Core 的授权逻辑。
