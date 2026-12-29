@@ -40,10 +40,14 @@ def _loop(seq: Sequence[int] | str, *, copies: int, minimum: int) -> bool:
     return False
 
 
+def check_token_loop(ids: list[int]) -> None:
+    if _loop(ids, copies=4, minimum=96):
+        raise WindowError(Reason.TOKEN_LOOP)
+
+
 def check_tokens(ids: list[int], eos: int, budget: int) -> None:
     ended = bool(ids) and ids[-1] == eos
-    if _loop(ids[:-1] if ended else ids, copies=4, minimum=96):
-        raise WindowError(Reason.TOKEN_LOOP)
+    check_token_loop(ids[:-1] if ended else ids)
     if not ended:
         raise WindowError(Reason.TOKEN_LIMIT if len(ids) >= budget else Reason.OUTPUT)
 

@@ -149,9 +149,8 @@ def _sentences(
     yield first, last, words
 
 
-def parse(raw: str, pcm: bytes) -> list[tuple[int, int, str]]:
+def _turns(raw: str, frames: int, *, prefix: bool) -> list[tuple[int, int, str]]:
     text = raw.strip()
-    frames = len(pcm) // 2
     rows: list[tuple[int, int, str]] = []
     pos = 0
     turns = 0
@@ -160,6 +159,13 @@ def parse(raw: str, pcm: bytes) -> list[tuple[int, int, str]]:
     parts: list[str] = []
     while pos < len(text):
         match = _TURN.match(text, pos)
+        if prefix and (not match or match.end() == len(text)):
+            # Until the next full header, even a trailing [1] could be speech.
+            # Only the words before the first potential time marker are stable.
+            header = re.compile(_HEADER).match(text, pos)
+            if header:
+                parts.append(text[header.end() :].partition("[")[0])
+            break
         if not match or turns >= 1024:
             raise WindowError(Reason.OUTPUT)
         start, words, end = match.group(1, 2, 3)
@@ -184,9 +190,27 @@ def parse(raw: str, pcm: bytes) -> list[tuple[int, int, str]]:
             raise WindowError(Reason.STRUCTURE_LOOP)
         if words:
             parts.append(words)
-            rows.extend(_sentences(first, last, words, pcm))
+            rows.append((first, last, words))
         pos = match.end()
     check_text(parts)
+    return rows
+
+
+def check_prefix(raw: str, frames: int) -> None:
+    """Do not classify incomplete output or timestamps during generation."""
+    try:
+        _turns(raw, frames, prefix=True)
+    except WindowError as exc:
+        if exc.reason in (Reason.STRUCTURE_LOOP, Reason.TEXT_LOOP):
+            raise
+
+
+def parse(raw: str, pcm: bytes) -> list[tuple[int, int, str]]:
+    rows = [
+        sentence
+        for first, last, words in _turns(raw, len(pcm) // 2, prefix=False)
+        for sentence in _sentences(first, last, words, pcm)
+    ]
     return sorted(rows, key=lambda row: row[0])
 
 
