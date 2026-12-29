@@ -93,6 +93,11 @@ class AsrModuleTests(IsolatedAsyncioTestCase):
         await run.await_args.kwargs["close"]()
         self.worker.close.assert_awaited_once_with()
 
+    async def test_ambient_cpu_threads_are_not_asr_configuration(self) -> None:
+        with self.assertRaisesRegex(ValueError, "invalid deployment"):
+            await self.module.initialize({"cpu_threads": 1})
+        self.factory.assert_not_called()
+
     async def test_requires_41_even_for_ordinary_success(self) -> None:
         self.peer.context_version = "4.0"
         with self.assertRaisesRegex(ValueError, "invalid deployment"):

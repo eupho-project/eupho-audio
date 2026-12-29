@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import os
 import tomllib
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
@@ -86,6 +86,11 @@ class ModuleTests(IsolatedAsyncioTestCase):
             patch.object(ambient, "infer", AsyncMock(return_value=[]))
         )
 
+    async def asyncSetUp(self) -> None:
+        self.peer.resources["cache"] = str(self.scratch)
+        self.enterContext(patch.dict(os.environ, TENON_MODULE_CACHE=str(self.scratch)))
+        await self.module.initialize({})
+
     async def execute(self, args: main.Frame = START) -> list[str]:
         self.assertEqual(
             await self.module.invoke(1, REQUEST | {"arguments": args}),
@@ -95,6 +100,81 @@ class ModuleTests(IsolatedAsyncioTestCase):
         assert self.module.job
         await asyncio.wait_for(self.module.job, 3)
         return [method for method, _ in self.peer.calls]
+
+    async def test_static_cpu_threads_follow_affinity_and_reach_only_worker(
+        self,
+    ) -> None:
+        stub = self.scratch / "env.py"
+        stub.write_text("""import json, os, sys
+_, _, settings = json.load(sys.stdin)
+print(json.dumps([{'omp': os.environ['OMP_NUM_THREADS'], 'settings': settings}]))
+""")
+        for cores, config, expected in (
+            (4, {}, 4),
+            (192, {}, 16),
+            (32, {"cpu_threads": 1}, 1),
+            (32, {"cpu_threads": 32}, 32),
+        ):
+            with (
+                self.subTest(cores=cores, config=config),
+                patch.object(os, "sched_getaffinity", return_value=set(range(cores))),
+                patch.dict(os.environ, OMP_NUM_THREADS="99"),
+                patch.object(worker, "__file__", str(stub)),
+                patch.object(ambient, "infer", worker.infer),
+            ):
+                module = ambient.Processor(self.peer)
+                snapshot = config.copy()
+                await module.initialize(snapshot)
+                self.assertEqual(snapshot, config)
+                snapshot["cpu_threads"] = 2
+                self.assertNotIn(
+                    "cpu_threads", module.description["settings"]["properties"]
+                )
+                run = module.inference({"settings": SETTINGS})
+                with TemporaryFile(dir=self.scratch) as pcm:
+                    result = await run(
+                        pcm,
+                        RATE,
+                        datetime.fromisoformat(INPUT["started_at"]),
+                        self.scratch,
+                        timedelta(seconds=1),
+                    )
+                self.assertEqual(
+                    result.records, [{"omp": str(expected), "settings": SETTINGS}]
+                )
+                self.assertEqual(os.environ["OMP_NUM_THREADS"], "99")
+                await module.close()
+
+    async def test_invalid_deployment_rejected_before_admission(self) -> None:
+        with patch.object(os, "sched_getaffinity", return_value={1, 3}):
+            invalid: tuple[object, ...] = (
+                0,
+                -1,
+                3,
+                True,
+                False,
+                1.0,
+                "1",
+                None,
+                [],
+                {},
+            )
+            for value in invalid:
+                module = ambient.Processor(self.peer)
+                with (
+                    self.subTest(value=value),
+                    self.assertRaisesRegex(ValueError, "cpu_threads"),
+                ):
+                    await module.initialize({"cpu_threads": value})
+                with self.assertRaisesRegex(RuntimeError, "not initialized"):
+                    module.inference({"settings": SETTINGS})
+            with self.assertRaisesRegex(ValueError, "invalid deployment"):
+                await ambient.Processor(self.peer).initialize(
+                    {"cpu_threads": 1, "extra": 1}
+                )
+            self.peer.binding = ""
+            with self.assertRaisesRegex(ValueError, "invalid deployment"):
+                await ambient.Processor(self.peer).initialize({"cpu_threads": 1})
 
     async def test_description_and_admission(self) -> None:
         describe = REQUEST | {"method": "describe", "arguments": {}}
@@ -109,6 +189,9 @@ class ModuleTests(IsolatedAsyncioTestCase):
             REQUEST | {"arguments": {"input": INPUT, "handle": "test-task"}},
             REQUEST
             | {"arguments": START | {"settings": SETTINGS | {"threshold": True}}},
+            REQUEST
+            | {"arguments": START | {"settings": SETTINGS | {"cpu_threads": 1}}},
+            REQUEST | {"arguments": START | {"cpu_threads": 1}},
             REQUEST | {"arguments": START | {"input": INPUT | {"path": "file"}}},
             REQUEST | {"arguments": START | {"handle": ""}},
         ):
@@ -289,7 +372,7 @@ class ModuleTests(IsolatedAsyncioTestCase):
     async def test_busy_and_lost_binding_or_shutdown(self) -> None:
         entered, cancelled = asyncio.Event(), asyncio.Event()
 
-        async def wait(*_: Any) -> None:
+        async def wait(*_: Any, cpu_threads: int) -> None:
             entered.set()
             try:
                 await asyncio.Event().wait()
@@ -356,6 +439,7 @@ class ModuleTests(IsolatedAsyncioTestCase):
                     datetime.fromisoformat(INPUT["started_at"]),
                     SETTINGS,
                     self.scratch,
+                    cpu_threads=1,
                 )
             )
             try:
