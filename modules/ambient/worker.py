@@ -22,8 +22,10 @@ async def infer(
     start: datetime,
     settings: dict[str, Any],
     scratch: Path,
+    *,
+    cpu_threads: int,
 ) -> list[dict[str, Any]]:
-    """只传只读 PCM、时间和本次设置，不传账号、句柄、原件连接或凭据。"""
+    """线程数只通过子进程环境交付，不混入个人设置。"""
     request = json.dumps(
         [frames, start.isoformat(), settings], allow_nan=False
     ).encode()
@@ -42,6 +44,7 @@ async def infer(
                 "HOME": str(scratch),
                 "TMPDIR": str(scratch),
                 "TENON_MODULE_CACHE": os.environ["TENON_MODULE_CACHE"],
+                "OMP_NUM_THREADS": str(cpu_threads),
             },
         )
         try:
