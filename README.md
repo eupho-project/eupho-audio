@@ -58,7 +58,9 @@ python3.14 -BS -m unittest -v
 
 AudioSet 527 类各自按 10 ms 网格过滤。模型将较粗的预测做最近邻插值，网格间隔不代表能独立分辨每个 10 ms。连续达标且达到最短时长才保留，记录区段峰值。不同类别可以重叠；相邻窗口独立判断，不跨窗合并，边界两侧都过短时不产生事件。
 
-默认阈值 `0.5`，最短 `200 ms`。`all` 保留所有达标类别，`exclude_speech` 只排除 AudioSet 的 `Speech`（`/m/09x0r`），不去掉同时发生的其他事件。结果使用 `eupho_audio.ambient.v1`，证据为 `inferred`。无命中返回空列表；缺窗、模型故障或超限时不返回部分候选。
+新记录的 `data.label` 使用[简体中文类别名](modules/ambient/labels.zh-CN.json)，例如“说话声”“雨声”“脚步声”。527 类均按 AudioSet `class_id` 离线映射，不调用翻译服务。历史记录不改写；检索或聚合同一类别时请使用 `class_id`，不要依赖显示名称。
+
+默认阈值 `0.5`，最短 `200 ms`。`all` 保留所有达标类别，`exclude_speech` 只排除“说话声”（`/m/09x0r`），不去掉同时发生的其他事件。结果使用 `eupho_audio.ambient.v1`，证据为 `inferred`。无命中返回空列表；缺窗、模型故障或超限时不返回部分候选。
 
 ## 包与身份
 

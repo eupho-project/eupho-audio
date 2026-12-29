@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import io
+import json
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -20,6 +21,9 @@ from .processor import STEP, TICK, Model, process
 
 VERSION = "panns-decisionmax-dd3b4043-cpu-fp32-ambient-v1"
 CLASSES = 527
+ZH_LABELS: dict[str, str] = json.loads(
+    Path(__file__).with_name("labels.zh-CN.json").read_bytes()
+)
 
 
 def labels_from_csv(data: bytes) -> dict[str, str]:
@@ -57,7 +61,11 @@ def session(assets: Path | None = None) -> Generator[Model]:
     folder = models() if assets is None else assets
     with asset_path(folder, LABELS).open("rb") as file:
         verify(file, LABELS)
-        labels = labels_from_csv(file.read())
+        classes = labels_from_csv(file.read())
+    if classes.keys() != ZH_LABELS.keys():
+        raise ValueError("AudioSet Chinese label mismatch")
+    # 分数矩阵列序由已校验的 CSV 决定，中文名只按类别 ID 查找。
+    labels = {mid: ZH_LABELS[mid] for mid in classes}
     with asset_path(folder, WEIGHTS).open("rb") as file:
         verify(file, WEIGHTS)
         infer = _load(file)

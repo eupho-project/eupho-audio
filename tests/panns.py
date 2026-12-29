@@ -54,9 +54,10 @@ def compare(assets: Path, scratch: Path) -> None:
         )
     config = import_module("panns_inference.config")
     with panns.session(assets) as model, torch.inference_mode():
-        assert list(model.labels.items()) == list(
-            zip(config.ids, config.labels, strict=True)
-        )
+        assert list(model.labels) == list(config.ids)
+        assert list(
+            panns.labels_from_csv((labels / LABELS).read_bytes()).values()
+        ) == list(config.labels)
         for frames in (1, 3199, RATE, RATE + 37, STEP):
             pcm = (
                 Random(42).randbytes(2 * frames)
@@ -110,8 +111,7 @@ def run(assets: Path, binaries: Path, encoder: Path, scratch: Path) -> None:
             assert not rows, "unexpected event on synthetic silence"
         else:
             assert any(
-                r["data"]["class_id"] == "/m/01v_m0"
-                and r["data"]["label"] == "Sine wave"
+                r["data"]["class_id"] == "/m/01v_m0" and r["data"]["label"] == "正弦波"
                 for r in rows
             ), "expected a tone event from the fixed checkpoint"
         for row in rows:

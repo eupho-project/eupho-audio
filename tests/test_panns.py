@@ -14,7 +14,9 @@ from modules.ambient.processor import STEP, TICK, process
 
 
 def table() -> bytes:
-    rows = [f'{i},/test/{i},"Label, {i}"' for i in range(527)]
+    # Intentionally put Rain last, unlike the original model and the bundled map.
+    ids = sorted(panns.ZH_LABELS.keys() - {"/m/06mb1"}) + ["/m/06mb1"]
+    rows = [f'{i},{mid},"Label, {i}"' for i, mid in enumerate(ids)]
     return ("index,mid,display_name\n" + "\n".join(rows)).encode()
 
 
@@ -38,15 +40,41 @@ class AssetTests(TestCase):
 
     def test_require_exact_column_order_and_unique_ids(self) -> None:
         data = table()
-        self.assertEqual(panns.labels_from_csv(data)["/test/526"], "Label, 526")
+        self.assertEqual(panns.labels_from_csv(data)["/m/06mb1"], "Label, 526")
         for malformed in (
             data.replace(b"index,", b"name,"),
-            data.replace(b"1,/test/1,", b"0,/test/1,"),
-            data.replace(b"/test/1,", b"/test/0,"),
+            data.replace(b"526,/m/06mb1,", b"0,/m/06mb1,"),
+            data.replace(b"/m/06mb1,", b"/m/09x0r,"),
             data.rsplit(b"\n", 1)[0],
         ):
             with self.assertRaises(ValueError):
                 panns.labels_from_csv(malformed)
+
+    def test_chinese_labels_cover_pinned_audioset_ids(self) -> None:
+        # Sorted mid column of the pinned upstream CSV, joined with LF, no final LF.
+        labels = panns.ZH_LABELS
+        self.assertEqual(len(labels), 527)
+        self.assertEqual(
+            hashlib.sha256("\n".join(sorted(labels)).encode()).hexdigest(),
+            "5c6649e023b14c4a0bda2fe820c2794ad7bdb0dbd02d5151dc0c56339b042c53",
+        )
+        for label in labels.values():
+            self.assertRegex(label, r"^[一-鿿（）]{1,256}$")
+        self.assertEqual(labels["/m/09x0r"], "说话声")
+        self.assertEqual(labels["/m/07pbtc8"], "脚步声")
+        self.assertEqual(labels["/m/04rlf"], "音乐")
+        self.assertEqual(labels["/m/01v_m0"], "正弦波")
+
+    def test_missing_translation_fails_before_loading_weights(self) -> None:
+        labels = panns.ZH_LABELS.copy()
+        labels["/unknown"] = labels.pop("/m/09x0r")
+        with (
+            patch.object(panns, "ZH_LABELS", labels),
+            patch.object(panns, "_load", side_effect=AssertionError),
+            self.assertRaisesRegex(ValueError, "Chinese label mismatch"),
+            panns.session(self.cache),
+        ):
+            self.fail("mismatched label map accepted")
 
     def test_seed_reuse_and_repair_without_network(self) -> None:
         target = asset_path(self.cache, WEIGHTS)
@@ -154,7 +182,10 @@ class AssetTests(TestCase):
                     panns.session(self.cache),
                 )
                 self.assertEqual(len(rows), 1 + int(tail == 3200))
-                self.assertEqual(rows[0]["data"]["class_id"], "/test/526")
+                for row in rows:
+                    self.assertEqual(row["data"]["class_id"], "/m/06mb1")
+                    self.assertEqual(row["data"]["label"], "雨声")
+                    self.assertEqual(row["data"]["score"], 0.8)
             self.assertEqual(load.call_count, 2)
         self.assertEqual(windows, [STEP, 5120, STEP, 5120])
 
