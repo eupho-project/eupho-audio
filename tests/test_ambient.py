@@ -125,7 +125,7 @@ class EventTests(TestCase):
         def session() -> Generator[Model]:
             lifecycle.append("enter")
             try:
-                yield Model(VERSION, {RAIN: "Rain"}, score)
+                yield Model(VERSION, {RAIN: "雨声"}, score)
             finally:
                 lifecycle.append("exit")
 
@@ -144,7 +144,7 @@ class EventTests(TestCase):
             )
 
     def test_only_filter_exact_id_and_keep_distinct_peaks(self) -> None:
-        labels = LABELS | {"/synthetic/other": "Speech"}
+        labels = LABELS | {"/synthetic/other": "说话声"}
         scores = [0.9] * 20 + [0.2] + [0.5] * 79
         model = Model(VERSION, labels, lambda _: {k: scores for k in labels})
         rows = process(
@@ -164,7 +164,7 @@ class EventTests(TestCase):
             frames = STEP + 3200 + delta
             model = Model(
                 VERSION,
-                {RAIN: "Rain"},
+                {RAIN: "雨声"},
                 lambda b: {RAIN: [1.0] * (3000 if len(b) == STEP * 2 else 20)},
             )
             rows = process(
@@ -207,7 +207,7 @@ class EventTests(TestCase):
 
     def run_two_windows(self, last: dict[str, list[float]], delta: int = 0) -> None:
         replies = iter([{RAIN: [0.7] * 3000}, last])
-        model = Model(VERSION, {RAIN: "Rain"}, lambda _: next(replies))
+        model = Model(VERSION, {RAIN: "雨声"}, lambda _: next(replies))
         frames = STEP + RATE
         process(
             BytesIO(bytes(2 * frames + delta)),
@@ -234,7 +234,7 @@ class EventTests(TestCase):
         def session() -> Generator[Model]:
             nonlocal closed
             try:
-                yield Model(VERSION, {RAIN: "Rain"}, score)
+                yield Model(VERSION, {RAIN: "雨声"}, score)
             finally:
                 closed = True
                 if stage == "exit":
@@ -262,9 +262,9 @@ class EventTests(TestCase):
                 nullcontext(model),
             )
 
-        self.assertEqual(len(detect(4096, RAIN, "Rain", VERSION)), 4096)
+        self.assertEqual(len(detect(4096, RAIN, "雨声", VERSION)), 4096)
         with self.assertRaisesRegex(ValueError, "limit"):
-            detect(4097, RAIN, "Rain", VERSION)
+            detect(4097, RAIN, "雨声", VERSION)
         # 每条仅三个字符串就占 2048 字节，未达到条数上限先超过 8 MiB。
         wide = "𠀀" * 128
         with self.assertRaisesRegex(ValueError, "limit"):

@@ -35,6 +35,11 @@ Pretrained Cnn14_DecisionLevelMax_mAP=0.385.pth: https://doi.org/10.5281/zenodo.
 Google AudioSet class label indices: https://research.google.com/audioset/
 Weights and AudioSet annotations: https://creativecommons.org/licenses/by/4.0/
 AudioSet ontology: https://github.com/audioset/ontology (CC BY-SA 4.0).
+modules/ambient/labels.zh-CN.json maps the Google AudioSet class IDs to
+Simplified Chinese names adapted by Eupho Audio from the English labels:
+https://storage.googleapis.com/us_audioset/youtube_corpus/v1/csv/class_labels_indices.csv
+This label map is provided under CC BY-SA 4.0:
+https://creativecommons.org/licenses/by-sa/4.0/
 When distributing a runtime, check the terms and retain attribution and
 licenses for the model, class labels, and all bundled libraries.
 

@@ -87,7 +87,7 @@
           "exclude_speech"
         ],
         "default": "all",
-        "description": "保留所有达标类别，或只去掉 Speech，不影响同时段其他事件。"
+        "description": "保留所有达标类别，或只去掉“说话声”，不影响同时段其他事件。"
       }
     }
   }

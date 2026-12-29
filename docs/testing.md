@@ -117,7 +117,7 @@ mkdir -p -m 700 "$ASR_CACHE"
 "$TENON_MODULE_CACHE/venv/bin/python" -B -m tests.panns --encoder "$(command -v ffmpeg)"
 ```
 
-[推理验收](../tests/panns.py)检查静音 WAV 零条、30.2 秒 WAV 和 AAC 的音调事件及时间边界。可另建同版本 CPU 环境，加装 `panns-inference==0.1.1`、`torchlibrosa==0.1.0`、`librosa==0.11.0` 后追加 `--reference`，按[原模型参数](https://github.com/eupho-project/eupho-server/blob/26563fb584af16a3d98e507a71804cced6a80e8c/modules/preprocessing/recording/runtime/recognize.py#L212-L258)对照全部有效分数。不要修改正式运行的模块虚拟环境。
+[推理验收](../tests/panns.py)检查静音 WAV 零条、30.2 秒 WAV 和 AAC 的“正弦波”事件（`/m/01v_m0`）及时间边界。[中文类别表](../modules/ambient/labels.zh-CN.json)必须覆盖锁定的 AudioSet 全部 527 个 ID。推理按原始 CSV 列序取分，不按中文表顺序取分；两表 ID 集合不一致时在加载权重前失败。可另建同版本 CPU 环境，加装 `panns-inference==0.1.1`、`torchlibrosa==0.1.0`、`librosa==0.11.0` 后追加 `--reference`，按[原模型参数](https://github.com/eupho-project/eupho-server/blob/26563fb584af16a3d98e507a71804cced6a80e8c/modules/preprocessing/recording/runtime/recognize.py#L212-L258)对照全部有效分数。不要修改正式运行的模块虚拟环境。
 
 ## 官方 Core 验收
 
